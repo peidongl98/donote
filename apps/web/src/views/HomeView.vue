@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
     </button>
 
     <BatchToolbar
-      v-if="sel.selecting"
+      v-if="sel.selecting && sel.source === 'list'"
       context="notes"
       :ids="selectedIds"
       :all-ids="allIds"

@@ -12,13 +12,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { FolderDTO } from '@donote/shared';
 import { foldersApi, notesApi } from '@/storage/notes';
 import { batchExecute, summarize } from '@/services/batch';
-import { useSelectionStore, type SelectionContext } from '@/stores/selection';
+import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
+import { deliverZip } from '@/services/export-save';
+import { useSelectionStore, type SelectionContext, type SelectionSource } from '@/stores/selection';
 import { useUiStore } from '@/stores/ui';
 import type { FolderRow } from '@/utils/folder-tree';
 import AppDialog from '@/components/AppDialog.vue';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   context: SelectionContext;
+  /** 发起来源。切页时只有同源的批量栏才许清空选中态，避免侧栏/列表互相踩 */
+  source?: SelectionSource;
   /** 当前选中的、且仍然存在于本列表的 id */
   ids: string[];
   /** 用来「全选」的全集 */
@@ -27,7 +31,9 @@ const props = defineProps<{
   labelOf: (id: string) => string;
   /** 可移动到的位置；`context === 'folders'` 时父视图已按选中项排掉了自己与子树 */
   targets?: FolderRow[];
-}>();
+}>(), {
+  source: 'list',
+});
 
 const emit = defineEmits<{ done: [] }>();
 
@@ -42,6 +48,7 @@ const retryable = ref(false);
 const hintReason = ref('');
 const confirm = ref<'' | 'remove' | 'purge'>('');
 const moveOpen = ref(false);
+const exportOpen = ref(false);
 
 interface PickRow {
   folder: FolderDTO | null;
@@ -128,6 +135,33 @@ function submitMove(parentId: string | null): void {
   void run('移动', (id) => moveOne(id, parentId));
 }
 
+/**
+ * 批量导出：把选中的笔记按格式逐篇生成、打成一个 ZIP，再交给系统。
+ * 只在笔记类列表出现（文件夹 / 回收站传的是目录 id，导出会读不到正文）。
+ */
+async function submitExport(format: BatchExportFormat): Promise<void> {
+  exportOpen.value = false;
+  if (busy.value || !props.ids.length) return;
+  busy.value = true;
+  progress.value = { done: 0, total: props.ids.length, verb: '导出' };
+  try {
+    const result = await exportNotesToZip(props.ids, format, props.labelOf, (done, total) => {
+      progress.value = { done, total, verb: '导出' };
+    });
+    const name = zipFileName();
+    const delivered = await deliverZip(name, result.blob);
+    const where = delivered === 'shared' ? '已交给系统分享' : delivered === 'canceled' ? '已取消' : '已保存到本地';
+    const tail = result.missed ? `，${result.missed} 张图片没读出来` : '';
+    const fail = result.failed.length ? `，${result.failed.length} 篇失败（${result.failed.slice(0, 2).join('、')}）` : '';
+    ui.toast(`${where}：${result.count} 篇${tail}${fail}`, 4200);
+  } catch (err) {
+    ui.toast(err instanceof Error ? `导出失败：${err.message}` : '导出失败', 3600);
+  } finally {
+    busy.value = false;
+    progress.value = null;
+  }
+}
+
 /* ------------------------------ 键盘 ------------------------------ */
 
 function onKey(event: KeyboardEvent): void {
@@ -156,8 +190,8 @@ function onKey(event: KeyboardEvent): void {
 onMounted(() => window.addEventListener('keydown', onKey));
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
-  // 本组件只在多选态存在：它消失（切页 / 退出多选）就意味着多选态该收回了
-  sel.exitSelecting();
+  // 只有同源的批量栏消失才收回多选态；另一个源接管时别把它的选中清掉
+  if (sel.source === props.source) sel.exitSelecting();
 });
 </script>
 
@@ -169,6 +203,15 @@ onBeforeUnmount(() => {
       </span>
 
       <div class="ops">
+        <button
+          v-if="context === 'notes'"
+          type="button"
+          class="op"
+          :disabled="busy"
+          @click="exportOpen = true"
+        >
+          导出
+        </button>
         <button v-if="context !== 'trash'" type="button" class="op" :disabled="busy" @click="moveOpen = true">
           移动到…
         </button>
@@ -204,6 +247,26 @@ onBeforeUnmount(() => {
       @confirm="submitConfirm"
     >
       <p class="tip">{{ confirmText }}</p>
+    </AppDialog>
+
+    <AppDialog
+      :open="exportOpen"
+      title="导出为"
+      confirm-label="关闭"
+      :busy="busy"
+      @close="exportOpen = false"
+      @confirm="exportOpen = false"
+    >
+      <p class="tip">把选中的 {{ ids.length }} 篇笔记打成 ZIP，每篇一个文件。</p>
+      <div class="export-grid">
+        <button type="button" class="export-opt" :disabled="busy" @click="submitExport('html')">
+          网页（.html）
+        </button>
+        <button type="button" class="export-opt" :disabled="busy" @click="submitExport('docx')">
+          Word（.docx）
+        </button>
+      </div>
+      <p class="tip">手机上会拉起系统分享面板，可选微信 / QQ / 钉钉；分享后临时文件自动删除。</p>
     </AppDialog>
 
     <AppDialog
@@ -336,5 +399,29 @@ onBeforeUnmount(() => {
 
 .pick-gap {
   margin-top: var(--sp-1);
+}
+
+.export-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+
+.export-opt {
+  height: 44px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.export-opt:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.export-opt:disabled {
+  opacity: 0.5;
 }
 </style>

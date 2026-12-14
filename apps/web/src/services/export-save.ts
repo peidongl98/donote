@@ -11,6 +11,75 @@ export interface SaveFilter {
   extensions: string[];
 }
 
+/** 分发结果：saved 落盘、shared 走了系统分享、canceled 用户取消 */
+export type DeliverResult = 'saved' | 'shared' | 'canceled';
+
+/**
+ * 把批量导出的 ZIP 交给用户。
+ *
+ * 三条路，优先级的依据是「用户能不能立刻拿到文件」：
+ *  1. 鸿蒙壳：注入了 DoNoteNative.shareFile —— 原生写沙箱临时文件、拉系统分享面板
+ *     （微信 / QQ / 钉钉都在面板里），面板关闭即删临时文件，不留导出残留；
+ *  2. Tauri（桌面 / Android）：桌面走系统保存对话框；Android 的 WebView 没有像样的
+ *     另存为，改用 Web Share API 直接把文件交给系统分享，失败再退化成下载；
+ *  3. 纯浏览器：<a download> 下载。
+ */
+export async function deliverZip(fileName: string, blob: Blob): Promise<DeliverResult> {
+  const { isTauriRuntime, isMobileShell } = await import('@/storage/transport');
+  const file = new File([blob], fileName, { type: 'application/zip' });
+
+  // 鸿蒙：原生分享，分享完自动清理
+  const harmony = (window as unknown as {
+    DoNoteNative?: { shareFile?: (name: string, dataB64: string) => Promise<string> };
+  }).DoNoteNative;
+  if (harmony?.shareFile) {
+    const { toBase64 } = await import('@/utils/base64');
+    const reply = await harmony.shareFile(fileName, toBase64(await blob.arrayBuffer()));
+    if (reply === 'canceled') return 'canceled';
+    return 'shared';
+  }
+
+  if (isTauriRuntime()) {
+    // 桌面：系统另存为，选好位置真正落盘
+    if (!isMobileShell()) {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const { invoke } = await import('@tauri-apps/api/core');
+      const { toBase64 } = await import('@/utils/base64');
+      const target = await save({
+        defaultPath: fileName,
+        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
+      });
+      if (typeof target !== 'string') return 'canceled';
+      await invoke('write_bytes', { path: target, data: toBase64(await blob.arrayBuffer()) });
+      return 'saved';
+    }
+    // Android：Web Share 优先，文件由系统接管，不在应用目录留副本
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return 'shared';
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return 'canceled';
+        // 不支持 / 系统拒绝就往下走到下载
+      }
+    }
+  }
+
+  downloadBlob(fileName, blob);
+  return 'saved';
+}
+
+function downloadBlob(fileName: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export async function saveFile(
   fileName: string,
   data: string | Blob,

@@ -340,6 +340,52 @@
   content: '(' counter(list-item, lower-roman) ')\00a0';
 }
 
+/* ---------------------------- 任务清单 ---------------------------- */
+
+/*
+ * Milkdown 7 的任务项输出 `li[data-item-type="task"][data-checked]`，没有 input 元素。
+ * 方框画在原本 marker 的位置，三处（编辑器 / 预览 / 导出）共用同一份样式。
+ * 点击翻转由编辑器侧的 task-checkbox.ts 负责，命中区与这里的 em 偏移一致。
+ */
+:where(.donote-surface .ProseMirror, .md, .donote-export) li[data-item-type='task'] {
+  list-style: none;
+}
+
+:where(.donote-surface .ProseMirror, .md, .donote-export) li[data-item-type='task']::before {
+  content: '';
+  position: absolute;
+  left: -1.28em;
+  top: 0.26em;
+  box-sizing: border-box;
+  width: 0.82em;
+  height: 0.82em;
+  border: 1.5px solid var(--text-2);
+  border-radius: 3px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+:where(.donote-surface .ProseMirror, .md, .donote-export)
+  li[data-item-type='task'][data-checked='true']::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+:where(.donote-surface .ProseMirror, .md, .donote-export)
+  li[data-item-type='task'][data-checked='true']::after {
+  content: '';
+  position: absolute;
+  left: -1.05em;
+  top: 0.44em;
+  box-sizing: border-box;
+  width: 0.32em;
+  height: 0.5em;
+  border-right: 2px solid var(--surface);
+  border-bottom: 2px solid var(--surface);
+  transform: rotate(42deg);
+  pointer-events: none;
+}
+
 /* ---------------------------- 折叠 ---------------------------- */
 
 /*

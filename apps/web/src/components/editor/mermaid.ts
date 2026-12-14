@@ -8,7 +8,8 @@
  * 面板里改（MermaidPanel.vue）。图是块自己的 DOM，所以块手柄 / 拖动排序 / 删除都照常工作
  * —— 老做法（Decoration.widget 贴在代码块下面）做不到这一点：源码还在，图只是一层装饰。
  *
- * Mermaid 本体约 2MB，只有真的出现 mermaid 代码块时才动态 import。
+ * Mermaid 本体约 5.3MB，只有真的出现 mermaid 代码块时才取（见 mermaid-boot.ts：
+ * 网页/桌面版动态 import，鸿蒙壳注入经典脚本 —— 后者是为了别把它内联进首屏包）。
  */
 import type { Node } from '@milkdown/kit/prose/model';
 import type { EditorView, NodeView } from '@milkdown/kit/prose/view';
@@ -18,10 +19,9 @@ import { shallowRef } from 'vue';
 import { parseMindmap, type MindNode } from './mindmap';
 import { mermaidToBulletList } from './outline';
 import { mindTone } from './palette';
+import { bootMermaid, type MermaidApi } from '@/components/editor/mermaid-boot';
 
 const MERMAID_LANG = 'mermaid';
-
-type MermaidApi = (typeof import('mermaid'))['default'];
 
 let loading: Promise<MermaidApi | null> | null = null;
 
@@ -31,9 +31,9 @@ function themeOf(): 'dark' | 'neutral' {
 
 async function loadMermaid(): Promise<MermaidApi | null> {
   if (!loading) {
-    loading = import('mermaid')
-      .then((mod) => {
-        const api = mod.default;
+    loading = bootMermaid()
+      .then((api) => {
+        if (!api) return null;
         api.initialize({
           startOnLoad: false,
           securityLevel: 'strict',

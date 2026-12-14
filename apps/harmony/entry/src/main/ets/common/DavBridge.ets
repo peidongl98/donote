@@ -2,6 +2,10 @@ import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
+import { common } from '@kit.AbilityKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 
 /**
  * WebDAV 请求的原生出口。
@@ -43,10 +47,17 @@ export class DavBridge {
   /** 全屏窗口下状态栏 / 手势条压掉的高度（vp），由 Index 页面量好后写进来 */
   private insetTop: number = 0;
   private insetBottom: number = 0;
+  /** 拉起系统分享面板要用的 UIAbility 上下文，由 Index 页面注入 */
+  private context: common.UIAbilityContext | null = null;
 
   setInsets(top: number, bottom: number): void {
     this.insetTop = top;
     this.insetBottom = bottom;
+  }
+
+  /** Index.ets 在 aboutToAppear 里把页面上下文交给桥 */
+  setContext(context: common.UIAbilityContext): void {
+    this.context = context;
   }
 
   /**
@@ -69,6 +80,74 @@ export class DavBridge {
    */
   deviceType(): string {
     return deviceInfo.deviceType;
+  }
+
+  /**
+   * 分享批量导出的 ZIP：base64 → 沙箱 cacheDir 临时文件 → 系统分享面板 → 面板关闭即删。
+   *
+   * 为什么不直接交给网页下载：ArkWeb 里 <a download> 落的文件用户找不到（无 Downloads
+   * 界面），所以文件必须由原生接管。分享面板天然列出微信 / QQ / 钉钉等可接收目标。
+   * 临时文件放在 cacheDir 且分享结束立刻删，满足「分享后不残留」。
+   *
+   * @param fileName 展示用的文件名（如 DoNote-2026-12-09.zip）
+   * @param dataB64 ZIP 字节的 base64
+   * @returns 'shared' 已弹出分享面板 / 'ok' 面板已关 / 'canceled' 用户取消 / 'error:…' 失败
+   */
+  async shareFile(fileName: string, dataB64: string): Promise<string> {
+    if (!this.context) return 'error:没有页面上下文';
+    const name = fileName.replace(/[\\/:*?"<>|]/g, '_') || 'DoNote.zip';
+    const filePath = `${this.context.cacheDir}/${name}`;
+    let fd = -1;
+    try {
+      const bytes = this.helper.decodeSync(dataB64);
+      fd = fileIo.openSync(filePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY).fd;
+      fileIo.writeSync(fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      fileIo.closeSync(fd);
+      fd = -1;
+
+      const uri = fileUri.getUriFromPath(filePath);
+      const utdId = utd.getUniformDataTypeByFilenameExtension('.zip', utd.UniformDataType.FILE);
+      const shareData: systemShare.SharedData = new systemShare.SharedData({
+        utd: utdId,
+        uri: uri,
+        title: name,
+        description: 'DoNote 导出笔记',
+      });
+      const controller: systemShare.ShareController = new systemShare.ShareController(shareData);
+      // 面板一关闭就删临时文件：无论用户是分享成功还是取消，都不在手机上留导出副本
+      controller.on('dismiss', () => {
+        try {
+          fileIo.unlinkSync(filePath);
+        } catch (e) {
+          console.warn(`[DoNote] 分享临时文件清理失败: ${(e as BusinessError).message}`);
+        }
+      });
+      await controller.show(this.context, {
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+        selectionMode: systemShare.SelectionMode.SINGLE,
+      });
+      return 'shared';
+    } catch (err) {
+      const e = err as BusinessError;
+      // 取消面板是用户主动行为，不算错误
+      if (e.code === 1 || /cancel/i.test(e.message ?? '')) return 'canceled';
+      console.error(`[DoNote] shareFile 失败 code=${e.code} ${e.message}`);
+      // 失败也要清理刚写的文件
+      try {
+        fileIo.unlinkSync(filePath);
+      } catch (_e) {
+        // 文件可能没写成功，忽略
+      }
+      return `error:${e.message ?? '分享失败'}`;
+    } finally {
+      if (fd >= 0) {
+        try {
+          fileIo.closeSync(fd);
+        } catch (_e) {
+          // 已经关过了
+        }
+      }
+    }
   }
 
   /**

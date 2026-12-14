@@ -9,10 +9,13 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
 export type SelectionContext = 'notes' | 'folders' | 'trash';
+/** 多选从哪发起。侧栏树与列表视图各自挂一个批量栏，靠它互斥，避免同时出现两个 */
+export type SelectionSource = 'list' | 'sidebar';
 
 export const useSelectionStore = defineStore('selection', () => {
   const mode = ref<'idle' | 'selecting'>('idle');
   const context = ref<SelectionContext>('notes');
+  const source = ref<SelectionSource>('list');
   /** 每次改动都换一个新 Set：Vue 靠引用变化触发更新 */
   const selectedIds = ref<Set<string>>(new Set());
 
@@ -20,8 +23,9 @@ export const useSelectionStore = defineStore('selection', () => {
   const count = computed(() => selectedIds.value.size);
   const ids = computed(() => [...selectedIds.value]);
 
-  function enterSelecting(next: SelectionContext): void {
+  function enterSelecting(next: SelectionContext, from: SelectionSource = 'list'): void {
     context.value = next;
+    source.value = from;
     mode.value = 'selecting';
     selectedIds.value = new Set();
   }
@@ -63,6 +67,7 @@ export const useSelectionStore = defineStore('selection', () => {
   return {
     mode,
     context,
+    source,
     selectedIds,
     selecting,
     count,

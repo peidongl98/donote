@@ -35,6 +35,7 @@ import {
 } from 'docx';
 import type { ILevelsOptions, INumberingOptions } from 'docx';
 import { getStorage } from '@/services/storage';
+import { bootDocx } from '@/services/docx-boot';
 import { resolveAssetPath, type ExportNote } from './export-html';
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -258,14 +259,23 @@ function findClose(tokens: MdToken[], openIndex: number, openType: string, close
   return tokens.length - 1;
 }
 
-const HEADINGS = [
-  HeadingLevel.HEADING_1,
-  HeadingLevel.HEADING_2,
-  HeadingLevel.HEADING_3,
-  HeadingLevel.HEADING_4,
-  HeadingLevel.HEADING_5,
-  HeadingLevel.HEADING_6,
-];
+/*
+ * 标题层级写成函数而不是顶层常量。
+ *
+ * 鸿蒙壳里 docx 是外部依赖（iife 单文件不内联它，运行时从全局取，见 docx-boot），
+ * 顶层就求值 `HeadingLevel.HEADING_1` 会在脚本还没加载时报 undefined。改成调用时再读，
+ * 初次创建文档时 docx 一定已经就位。
+ */
+function headingLevels(): (typeof HeadingLevel)[keyof typeof HeadingLevel][] {
+  return [
+    HeadingLevel.HEADING_1,
+    HeadingLevel.HEADING_2,
+    HeadingLevel.HEADING_3,
+    HeadingLevel.HEADING_4,
+    HeadingLevel.HEADING_5,
+    HeadingLevel.HEADING_6,
+  ];
+}
 
 function nextOrderedRef(state: BuildState): string {
   const reference = `donote-num-${state.seq}`;
@@ -471,7 +481,7 @@ function buildBlocks(
         const level = Math.min(Math.max(Number(token.tag.slice(1)) || 1, 1), 6);
         out.push(
           new Paragraph({
-            heading: HEADINGS[level - 1],
+            heading: headingLevels()[level - 1],
             children: inlineRuns(tokens[i + 1], images),
           }),
         );
@@ -560,6 +570,8 @@ export interface DocxResult {
 }
 
 export async function buildDocxFile(note: ExportNote): Promise<DocxResult> {
+  // 鸿蒙壳里 docx 是外部脚本（见 docx-boot.ts），先确保它已就位再碰任何枚举
+  await bootDocx();
   const tokens = md.parse(note.content, {}) as unknown as MdToken[];
   const { map, missed } = await collectImages(tokens, note.path);
 

@@ -21,6 +21,8 @@ import { saveFile } from '@/services/export-save';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { isTauriRuntime } from '@/storage/transport';
+import { useSelectionStore } from '@/stores/selection';
+import BatchToolbar from '@/components/BatchToolbar.vue';
 import { ancestorFolderIds, buildSidebarRows, type SidebarRow } from '@/utils/sidebar-tree';
 import { dropHover, resolveDropPoint, setDropHover } from '@/services/drop-target';
 import AppDialog from '@/components/AppDialog.vue';
@@ -90,9 +92,36 @@ function toggle(id: string): void {
   persist();
 }
 
-/** 点文件夹行展开/折叠；点笔记行不动（笔记没有可展开的东西） */
+const sel = useSelectionStore();
+
+/** 侧栏里可选中的只有笔记行；文件夹不参与（导出的是笔记正文） */
+const selectableNoteIds = computed(() => notes.value.map((n) => n.id));
+const sidebarLabelOf = (id: string): string =>
+  notes.value.find((n) => n.id === id)?.title ?? id;
+const sidebarSelectedIds = computed(() => sel.ids.filter((id) => sel.has(id)));
+
+/**
+ * 侧栏多选：桌面 Ctrl/Cmd + 点笔记切换选中；进入多选后普通点也切换（不跳转）。
+ * 用独立的 SelectionSource='sidebar'，与列表视图的批量栏互斥，不会同时冒出两个。
+ */
+function onNoteActivate(row: SidebarRow, event: MouseEvent): void {
+  if (row.kind !== 'note') return;
+  if (!sel.selecting || sel.source !== 'sidebar') {
+    if (!(event.ctrlKey || event.metaKey)) return; // 普通点照常打开笔记
+    sel.enterSelecting('notes', 'sidebar');
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  sel.toggle(row.note.id);
+}
+
+/** 点文件夹行展开/折叠；点笔记行的空白区在多选态下也切换选中 */
 function onRowClick(row: SidebarRow): void {
-  if (row.kind === 'folder') toggle(row.folder.id);
+  if (row.kind === 'folder') {
+    toggle(row.folder.id);
+  } else if (sel.selecting && sel.source === 'sidebar') {
+    sel.toggle(row.note.id);
+  }
 }
 
 async function load(): Promise<void> {
@@ -830,8 +859,11 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
           class="tree-link"
           draggable="false"
           :to="`/notes/${row.note.id}`"
-          @click.stop
+          @click.stop="onNoteActivate(row, $event)"
         >
+          <span v-if="sel.selecting && sel.source === 'sidebar'" class="sel-box" :class="{ on: sel.has(row.note.id) }">
+            <span v-if="sel.has(row.note.id)">✓</span>
+          </span>
           <span class="tree-label">📄 {{ row.note.title }}</span>
         </RouterLink>
         <span class="tree-fill" />
@@ -1072,6 +1104,17 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
     <p class="menu-tip">笔记将进入回收站，30 天内可恢复。确定？</p>
   </AppDialog>
 
+  <!-- 侧栏多选的批量栏：与列表视图互斥（source 不同时显示） -->
+  <BatchToolbar
+    v-if="sel.selecting && sel.source === 'sidebar'"
+    source="sidebar"
+    context="notes"
+    :ids="sidebarSelectedIds"
+    :all-ids="selectableNoteIds"
+    :label-of="sidebarLabelOf"
+    @done="load"
+  />
+
   <!-- 拖动时跟着指针的一小块：侧栏是 overflow 容器，放 body 才不会被裁 -->
   <Teleport to="body">
     <div
@@ -1167,6 +1210,28 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
   text-overflow: ellipsis;
   transform: translate(12px, 10px);
   pointer-events: none;
+}
+
+/* 多选态下笔记行左侧的勾选框；平时不渲染，不占空间 */
+.sel-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+  border: 1px solid var(--text-2);
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
+  vertical-align: -2px;
+  flex: none;
+}
+
+.sel-box.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
 }
 
 /* 展开箭头；没有子项时同尺寸占位，名字才对得齐 */

@@ -68,11 +68,14 @@ export function portableZipUrl(version: string): string {
   return `${SITE_ORIGIN}/downloads/DoNote-${version}-win-x64-portable.zip`;
 }
 
-/** 当前版本号；浏览器里回退到构建时注入的版本 */
+/**
+ * 当前版本号，一律用构建期注入的那个。
+ *
+ * 不问外壳：安卓壳的 package_info 是 Rust 编译时常量，那一步在本机编不出来，
+ * 壳会落后一个版本。鸿蒙壳与浏览器里也没有 package_info —— 以前那里写死 `0.0.0-web`，
+ * 设置页「关于」在手机上是错的，现在三端都读同一个号。
+ */
 export async function appVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '0.0.0-web';
-  // 用构建期注入的版本，不再问外壳：安卓壳的 package_info 是 Rust 编译时常量，
-  // 而那一步在本机编不出来（安全软件拦交叉编译产物），壳会落后一个版本号。
   return __APP_VERSION__;
 }
 

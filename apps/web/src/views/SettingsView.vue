@@ -16,6 +16,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openLocalDir } from '@/services/storage/local';
 import { useWebdavStore } from '@/stores/webdav';
 import { useSyncStore } from '@/stores/sync';
+import { useThemeStore } from '@/stores/theme';
 import { useUiStore } from '@/stores/ui';
 import { formatTime, relativeTime } from '@/utils/format';
 import AppHeader from '@/components/AppHeader.vue';
@@ -23,6 +24,7 @@ import ThemeToggle from '@/components/ThemeToggle.vue';
 
 const webdav = useWebdavStore();
 const sync = useSyncStore();
+const theme = useThemeStore();
 const ui = useUiStore();
 const router = useRouter();
 
@@ -373,6 +375,24 @@ async function onDisconnect(): Promise<void> {
 
       <p class="section-title">外观</p>
       <div class="tile as-row">
+        <span class="tile-main">
+          <span class="tile-name">跟随系统</span>
+          <span class="tile-sub">
+            {{ theme.follow ? '系统切到夜间，这里跟着变' : '已关掉，用下面的按钮手动切换' }}
+          </span>
+        </span>
+        <button
+          class="switch"
+          type="button"
+          role="switch"
+          :aria-checked="theme.follow"
+          aria-label="跟随系统明暗"
+          @click="theme.setFollow(!theme.follow)"
+        >
+          <span class="knob" />
+        </button>
+      </div>
+      <div class="tile as-row">
         <span class="tile-icon">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5" />
@@ -382,7 +402,7 @@ async function onDisconnect(): Promise<void> {
         </span>
         <span class="tile-main">
           <span class="tile-name">主题</span>
-          <span class="tile-sub">默认跟随系统，可手动覆盖</span>
+          <span class="tile-sub">{{ theme.follow ? '跟随系统时由系统决定' : '手动：' + (theme.theme === 'dark' ? '暗色' : '亮色') }}</span>
         </span>
         <ThemeToggle />
       </div>

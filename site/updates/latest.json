@@ -1,11 +1,11 @@
 {
-  "version": "0.4.16",
-  "notes": "工具栏第一行在没有列表、表格按钮时改为在栏内垂直居中，不再贴着上边、卡片下半截空一块；光标进入列表或表格时这一行滑回顶部，二级按钮在下方淡入。整块只移动 21px、过渡 180ms，工具栏总高与正文位置都没有变化。\n\n窗口窄到第一行折成两行时保持顶格排列，不做下移，避免贴到底边。\n\n安卓与鸿蒙同步更新到同一版本，三端界面一致。",
-  "pub_date": "2026-11-24T08:15:22Z",
+  "version": "0.4.18",
+  "notes": "0.4.18：多选笔记后按格式（HTML/Word）打包 ZIP 一键导出；手机端导出走系统分享（微信/QQ/钉钉）并自动清理临时文件；桌面端侧栏树支持 Ctrl/Cmd 多选。",
+  "pub_date": "2026-12-08T18:35:32Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGxrWEdCdEFESnNPUWo3bGw4b1VXczMvcVUyZlRuaTQrNlA2VmxaU21yc2RyQVRlTElra2JHczV3SlZiZExkR3pIKy9xZnlaWGZYaVRzaWY5Z2lBT1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NTA4MTIyCWZpbGU6RG9Ob3RlXzAuNC4xNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjE2CkdaWE9UTDBpUGFmWVdzLy9xSW54YWU0aGRobVR1WlR5a1dnMHVBU1F1S2V5NlJpcDU1VVdRS3N1eGxqbjJpY1VEUDNSWXd2SHhzbzBZb252ZktvVkN3PT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.16-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGhacnpINUFtZWtxaW1NSGxsWFZ5MFg5RmtZakd1Mi9DM2pPQkxvRHFXOUtReCtoMmVBcGRQRjZic2dTeVFnZm92ZmlTYXhYeURGVHpEV3UwSjhGNUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzU0OTMyCWZpbGU6RG9Ob3RlXzAuNC4xOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjE4Ck5VN1VLdWVnNzc1SDZWZExkZDVHSHF1em5ZbHZDUWJQSFVGWUJvWElUajBnUmJUSmpxQmxCcHpObUVHTnFmSTlzTmxCcGtRY0xFS2FnN2lOYkxDOENRPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.18-win-x64.exe"
     }
   }
 }

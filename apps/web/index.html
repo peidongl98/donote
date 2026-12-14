@@ -61,9 +61,13 @@
       (function () {
         var root = document.documentElement;
         try {
+          // 与 stores/theme.ts 的 readFollow 同一口径：
+          // 没写过开关时，只有「从没手动选过主题」的人才算跟随系统。
           var stored = localStorage.getItem('donote.theme');
+          var followRaw = localStorage.getItem('donote.theme-follow');
+          var follow = followRaw === '1' ? true : followRaw === '0' ? false : !stored;
           var theme =
-            stored === 'dark' || stored === 'light'
+            !follow && (stored === 'dark' || stored === 'light')
               ? stored
               : window.matchMedia('(prefers-color-scheme: dark)').matches
                 ? 'dark'

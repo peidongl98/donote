@@ -17,6 +17,7 @@ import { clampDocWidth } from '@/components/editor/doc-width';
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
 import { saveFile } from '@/services/export-save';
+import { clearDraft, readDraft, writeDraft } from '@/services/editor-draft';
 import { suggestTags } from '@/utils/suggest-tags';
 
 type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
@@ -87,13 +88,27 @@ function backToWysiwyg(): void {
 const loadSeq = ref(0);
 
 /**
+ * 这次重建是「云端换过版本」引起的，不是换笔记。
+ *
+ * 换笔记要滚回顶部；云端换版本不能滚 —— 用户可能正读到第三屏，重建一次编辑器
+ * 就把位置甩回开头，看起来像「突然跳回最顶端」，还会误以为刚打的字被撤销了。
+ */
+let remoteRefresh = false;
+
+/**
  * 正文容器。桌面端它不滚（滚的是里面的正文框），触屏上它才是滚动容器 ——
  * 换笔记时要把它滚回顶部，否则会停在上一篇读到的一半。
  * 桌面端这句是空操作（scrollTop 恒为 0），不用分设备判断。
  */
 const bodyRef = ref<HTMLElement | null>(null);
 
-watch(loadSeq, () => bodyRef.value?.scrollTo({ top: 0 }));
+watch(loadSeq, () => {
+  if (remoteRefresh) {
+    remoteRefresh = false;
+    return;
+  }
+  bodyRef.value?.scrollTo({ top: 0 });
+});
 
 const folders = ref<FolderDTO[]>([]);
 const sheetOpen = ref(false);
@@ -142,6 +157,10 @@ async function pickAndInsertImage(): Promise<void> {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saving = false;
 let pending = false;
+/** 最后一次改动的时间。云端换版本要不要覆盖正文，靠它判「手是不是刚离开」 */
+let lastEditAt = 0;
+/** 草稿写入的防抖句柄（打一个字写一次 localStorage 没必要） */
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
 /** 保存彻底停下来时要通知的人（等待点见 flush） */
 let idleWaiters: Array<() => void> = [];
 
@@ -339,6 +358,21 @@ async function load(): Promise<void> {
     tags.value = res.note.tags;
     imageError.value = '';
     status.value = 'idle';
+    /*
+     * 上次没落盘的草稿：比这份云端版本还新，才捡回来。
+     * 编辑器重建、页面被壳回收重载都会留下草稿，没有这一步那些字就白丢了。
+     * 反过来（草稿更旧）说明它属于一次已经落盘的编辑，直接丢掉。
+     */
+    const draft = readDraft(noteId.value);
+    if (draft) {
+      if (draft.content !== content.value && draft.at > res.note.updated_at) {
+        content.value = draft.content;
+        status.value = 'dirty';
+        scheduleSave();
+      } else {
+        clearDraft(noteId.value);
+      }
+    }
     loadSeq.value += 1;
   } catch (err) {
     if (err instanceof DavError && err.status === 404) {
@@ -364,6 +398,7 @@ async function save(): Promise<void> {
   }
   saving = true;
   status.value = 'saving';
+  const idBefore = noteId.value;
   const payload = { title: title.value.trim() || '无标题笔记', content: content.value };
   try {
     const res = await notesApi.update(noteId.value, payload);
@@ -376,6 +411,18 @@ async function save(): Promise<void> {
       }
     }
     status.value = 'saved';
+    /*
+     * 落盘了，草稿就没有存在意义；改名前后两个键都清，免得留一份旧 id 的垃圾。
+     * 保存期间又打了字（pending）就不清 —— 那些字属于下一次保存，草稿得留着兜底。
+     */
+    if (!pending) {
+      clearDraft(idBefore);
+      clearDraft(noteId.value);
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
+    }
   } catch (err) {
     status.value = 'error';
     ui.toast(err instanceof DavError ? err.message : '保存失败，请检查网络');
@@ -386,6 +433,13 @@ async function save(): Promise<void> {
 
 function scheduleSave(): void {
   status.value = 'dirty';
+  lastEditAt = Date.now();
+  // 先落草稿再排保存：保存要等 1.2 秒，这期间编辑器被重建就靠它
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    draftTimer = null;
+    writeDraft(noteId.value, content.value);
+  }, 400);
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => void save(), 1200);
 }
@@ -640,14 +694,30 @@ watch(
       remoteCheck = null;
       if (loading.value || saving || status.value === 'dirty') return;
       if (!noteId.value || !sync.usable) return;
+      /*
+       * 手刚离开不算「没在编辑」。打字是断断续续的：停 1 秒看一眼，status 还不是 dirty，
+       * 但这时把正文换成另一份，等于把刚写的抹掉 —— 所以按秒级静默期再挡一道。
+       */
+      if (Date.now() - lastEditAt < 3000) return;
       const res = await notesApi.get(noteId.value).catch(() => null);
       if (!res) return;
       // 内容真变了才重建编辑器 —— 一样的话重建等于白丢一次光标
       if (res.note.content === content.value && res.note.title === title.value) return;
+      /*
+       * 🔴 只认「比本地这份新」的云端版本。
+       *
+       * 对账/作废副本的时序里，`get` 有可能拿到的是本次写入之前的旧副本
+       * （手机上那条通道要过一层原生 http 桥，慢一拍就更容易撞上）。
+       * 旧副本一旦被当成「云端换了版本」应用下去，表现就是：正文退回几秒前、
+       * 编辑器整个重建、滚动位置回到最顶端 —— 用户看到的是「突然跳回顶部，刚写的没了」。
+       * mtime 比本地这份旧或相同，一律不动。
+       */
+      if (res.note.updated_at <= (note.value?.updated_at ?? 0)) return;
       note.value = res.note;
       title.value = res.note.title;
       content.value = res.note.content;
       tags.value = res.note.tags;
+      remoteRefresh = true;
       loadSeq.value += 1;
     }, 800);
   },

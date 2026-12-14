@@ -26,6 +26,7 @@ import '@milkdown/kit/prose/view/style/prosemirror.css';
 import '@milkdown/kit/prose/tables/style/tables.css';
 import { liftListCmd, moveListCmd, sinkListCmd } from './commands';
 import { foldPlugin } from './fold';
+import { taskCheckboxPlugin } from './task-checkbox';
 import { math } from './math';
 import { mermaid } from './mermaid';
 import { wikilinks, type WikilinkHandlers } from './wikilink';
@@ -104,7 +105,7 @@ export function createNoteEditor(root: HTMLElement, hooks: EditorHooks = {}): Ed
       'Alt-Shift-ArrowUp': moveListCmd(-1),
       'Alt-Shift-ArrowDown': moveListCmd(1),
     });
-    ctx.update(prosePluginsCtx, (prev) => [keys, foldPlugin(), ...prev]);
+    ctx.update(prosePluginsCtx, (prev) => [keys, foldPlugin(), taskCheckboxPlugin(), ...prev]);
   });
 
   return editor;

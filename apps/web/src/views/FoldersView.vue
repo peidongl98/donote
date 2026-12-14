@@ -335,7 +335,7 @@ watch(() => sync.dataVersion, load);
     </div>
 
     <BatchToolbar
-      v-if="sel.selecting"
+      v-if="sel.selecting && sel.source === 'list'"
       context="folders"
       :ids="selectedIds"
       :all-ids="allIds"

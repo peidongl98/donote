@@ -99,9 +99,36 @@ export default defineConfig({
     }),
   ],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
+    alias: [
+      /*
+       * 鸿蒙壳换掉 mermaid 的取用方式。
+       *
+       * iife 单文件会把所有动态 import 内联，mermaid 一个库 5.3MB（占首屏包八成），
+       * 而它只在打开含流程图的笔记时才用。鸿蒙版改成「注入经典脚本 + 读全局」，
+       * 脚本由 scripts/build-harmony.mjs 单独铺进 rawfile。其余平台仍是动态 import。
+       *
+       * ⚠️ 必须用数组形式且排在最前：对象形式的键是按声明顺序匹配的，
+       * `@` 那条写在前面就会先把 `@/components/...` 吃掉，这条永远命中不到（实测就是这样漏的）。
+       */
+      ...(isHarmony
+        ? [
+            {
+              find: /^@\/components\/editor\/mermaid-boot$/,
+              replacement: fileURLToPath(
+                new URL('./src/components/editor/mermaid-boot.harmony.ts', import.meta.url),
+              ),
+            },
+            {
+              // docx 同理：1MB，只有导出 Word 时才用（见 build 里的 external 配置）
+              find: /^@\/services\/docx-boot$/,
+              replacement: fileURLToPath(
+                new URL('./src/services/docx-boot.harmony.ts', import.meta.url),
+              ),
+            },
+          ]
+        : []),
+      { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+    ],
   },
   server: {
     port: 5173,
@@ -148,7 +175,16 @@ export default defineConfig({
     ...(isHarmony
       ? {
           modulePreload: false,
-          rolldownOptions: { output: { format: 'iife' as const, inlineDynamicImports: true } },
+          // docx（导出 Word 用，库本身压缩后 1MB）不内联进首屏：
+          // 改成运行时从 window.__docxGlobal 取，脚本由 build-harmony.mjs 单独铺一份。
+          external: ['docx'],
+          rolldownOptions: {
+            output: {
+              format: 'iife' as const,
+              inlineDynamicImports: true,
+              globals: { docx: '__docxGlobal' },
+            },
+          },
         }
       : {}),
   },

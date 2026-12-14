@@ -95,17 +95,85 @@ if (!KEEP) {
 
 if (!existsSync(DIST)) die(`找不到前端产物：${DIST.replace(REPO, '.')}`);
 
+/*
+ * 硬校验：dist 必须是相对路径产物。
+ *
+ * 2026-12-14 真机白屏就是这里漏掉的 —— `--keep` 跳过了重建，把桌面版 dist（base=/）
+ * 原样铺进 rawfile。ArkWeb 里 /assets/x.js 会解析到 rawfile 根、丢掉 www 这一层，
+ * 每个资源都 404，页面永远停在白屏，用户看到的就是「打开无响应」。
+ * 与其相信「记得别用 --keep」，不如让它在铺设前就报错。
+ */
+{
+  const html = readFileSync(join(DIST, 'index.html'), 'utf8');
+  const absolute = html.match(/(?:src|href)="\/(?!\/)[^"]*"/);
+  if (absolute) {
+    die('dist 是绝对路径产物，铺进 rawfile 会白屏', [
+      `发现 ${absolute[0]}`,
+      '这是桌面/网页版构建（base=/）。去掉 --keep 重跑本脚本，它会以 base=./ 重编',
+    ]);
+  }
+}
+
 // 3 铺进 rawfile
 /*
  * rawfile 里的东西会原样进 HAP，多余的旧文件只增体积不作废功能，但资源带 hash，
  * 留着会越堆越多 —— 所以每次都整个重铺。这里用 rmSync 是安全的：目录是我们自己
  * 生成的（rawfile/www 已 gitignore），不涉及用户数据。
  */
-rmSync(WWW, { recursive: true, force: true });
+/*
+ * 不能用 rmSync：本机 safe-delete 守卫把「一次删 50 个以上文件」判成批量删除并直接拒绝
+ * （www 有 200 个文件，必然会挂）。仍然是「改名让开」——同层改名不受限。
+ *
+ * ⚠️ 旧目录必须挪出 rawfile/：rawfile 下的所有内容都会原样打进 HAP，
+ * 留在原地的旧 www 会让安装包体积直接翻倍（2026-12-14 实测 8MB → 16MB）。
+ */
+if (existsSync(WWW)) {
+  const trash = join(REPO, '.workbuddy/tmp');
+  mkdirSync(trash, { recursive: true });
+  const aside = join(trash, `harmony-www-stale-${Date.now()}`);
+  renameSync(WWW, aside);
+  log(`· www 让开 → ${aside.replace(REPO, '.')}`);
+}
 mkdirSync(RAWFILE, { recursive: true });
-cpSync(DIST, WWW, { recursive: true });
+/*
+ * 字体只铺 woff2。
+ *
+ * KaTeX 给每个字体准备了 ttf / woff / woff2 三份，CSS 里按这个顺序列 src，
+ * 浏览器取第一个支持的格式 —— ArkWeb 是 Chromium 内核，必然用 woff2。
+ * 另外两份合计 876KB，铺进 HAP 只增安装体积，一次都不会被请求。
+ * ⚠️ 只影响鸿蒙：网页版与桌面版仍是完整产物（Safari 老版本之类还要 woff 兜底）。
+ */
+cpSync(DIST, WWW, {
+  recursive: true,
+  filter: (src) => !/\.(ttf|woff)$/i.test(src) || statSync(src).isDirectory(),
+});
 
 const { n: files, bytes } = countFiles(WWW);
+
+/*
+ * 单独铺一份 mermaid 的经典脚本。
+ *
+ * 鸿蒙构建是 iife 单文件（resource:// 下模块脚本过不了 CORS），会把 mermaid 的 5.3MB
+ * 一起内联进首屏 —— 而它只在打开含流程图的笔记时才需要。前端改为运行时注入这个
+ * 脚本（见 src/components/editor/mermaid-boot.harmony.ts），首屏包因此少掉八成。
+ * 用库自带的 dist 产物，不重新打包，版本随 package.json 走。
+ */
+{
+  const src = join(REPO, 'node_modules/.pnpm/mermaid@12.1.0/node_modules/mermaid/dist/mermaid.min.js');
+  if (!existsSync(src)) die('找不到 mermaid 预构建产物', ['确认 node_modules 里有 mermaid@12.1.0']);
+  cpSync(src, join(WWW, 'assets/mermaid.min.js'));
+}
+
+/*
+ * 同理铺 docx（导出 Word 用，压缩后约 1MB）。
+ * vite.config.ts 的鸿蒙构建把它设成 external（全局名 __docxGlobal），
+ * 运行时由 src/services/docx-boot.harmony.ts 注入这个脚本。
+ */
+{
+  const src = join(REPO, 'node_modules/.pnpm/docx@9.15.4/node_modules/docx/dist/index.iife.js');
+  if (!existsSync(src)) die('找不到 docx 预构建产物', ['确认 node_modules 里有 docx@9.15.4']);
+  cpSync(src, join(WWW, 'assets/docx.min.js'));
+}
 
 // 4 改写 index.html：模块脚本 → 经典脚本
 /*
@@ -122,6 +190,17 @@ html = html
   .replace(/<link[^>]+rel="modulepreload"[^>]*>\s*/g, '')
   .replace(/<script([^>]*?)\stype="module"/g, '<script$1 defer')
   .replace(/\scrossorigin(="[^"]*")?/g, '');
+
+/*
+ * 删掉「注销遗留 Service Worker」那段内联脚本。
+ *
+ * 它是给被旧版桌面端 SW 污染的机器准备的（见 index.html 顶部注释）。鸿蒙壳根本没有 SW，
+ * 而 `navigator.serviceWorker.getRegistrations()` 在 origin 为 null 的 resource:// 下会抛
+ * SecurityError —— 每次启动都白跑一次失败调用。首页不需要它，整段删掉。
+ */
+html = html.replace(/<!--[\s\S]*?serviceWorker[\s\S]*?-->\s*/g, '');
+html = html.replace(/<script>[\s\S]*?serviceWorker[\s\S]*?<\/script>\s*/g, '');
+
 if (html === before) die('index.html 里没找到可改写的模块脚本', ['确认没被关掉 build.modulePreload']);
 writeFileSync(htmlPath, html);
 

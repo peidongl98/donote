@@ -1,5 +1,6 @@
 import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { DavBridge } from '../common/DavBridge';
 
 /**
@@ -28,6 +29,8 @@ struct Index {
     // 打开调试端口：电脑上 Chrome 访问 chrome://inspect 就能看到这个 WebView，
     // 手机上没有控制台，不开口子就只能靠猜。
     webview.WebviewController.setWebDebuggingAccess(true);
+    // 系统分享面板要 UIAbility 上下文（见 DavBridge.shareFile）
+    this.dav.setContext(getContext(this) as common.UIAbilityContext);
     this.measureInsets();
   }
 
@@ -68,6 +71,21 @@ struct Index {
     });
   }
 
+  /**
+   * 系统返回（含屏幕边缘滑动返回）先交给网页的历史。
+   *
+   * 前端在 rawfile 下走 hash 路由，换页只改 hash，Web 组件会给每一页记一条历史。
+   * 不拦这一下，系统拿到返回就直接 finish 掉 Ability —— 表现就是「滑一下回到桌面」。
+   * 已经退无可退（停在首页）时返回 false，交回系统退出，符合手势的预期。
+   */
+  onBackPress(): boolean {
+    if (this.controller.accessBackward()) {
+      this.controller.backward();
+      return true;
+    }
+    return false;
+  }
+
   build() {
     Column() {
       Web({ src: $rawfile('www/index.html'), controller: this.controller })
@@ -84,7 +102,7 @@ struct Index {
         .javaScriptProxy({
           object: this.dav,
           name: 'DoNoteNative',
-          methodList: ['davRequest', 'deviceType', 'safeInsets'],
+          methodList: ['davRequest', 'deviceType', 'safeInsets', 'shareFile'],
           controller: this.controller,
         })
         // 首帧之后再补一次安全区（见 pushInsets 的注释）

@@ -20,6 +20,7 @@
 'use strict';
 
 const { execFileSync } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -36,24 +37,50 @@ function arg(name, dflt) {
 
 const API = 'https://api.github.com';
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** git 的 blob sha：sha1("blob <len>\0" + content)。用它和远端比对，避免重传未改动的文件。 */
+function gitBlobSha(buf) {
+  return crypto
+    .createHash('sha1')
+    .update('blob ' + buf.length + '\0', 'utf8')
+    .update(buf)
+    .digest('hex');
+}
+
+/** 限流退避：252 个 blob 连着发必撞 secondary rate limit，撞了要等而不是加并发。 */
+const BACKOFF = [5000, 15000, 45000, 90000, 180000];
+
 async function gh(method, url, body) {
-  const res = await fetch(API + url, {
-    method,
-    headers: {
-      Authorization: 'token ' + TOKEN,
-      'User-Agent': 'szjz-migrate',
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  let json = null;
-  try { json = JSON.parse(text); } catch (e) { /* 非 JSON */ }
-  if (!res.ok) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(API + url, {
+      method,
+      headers: {
+        Authorization: 'token ' + TOKEN,
+        'User-Agent': 'szjz-migrate',
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (e) { /* 非 JSON */ }
+
+    if (res.ok) return json;
+
+    const limited =
+      res.status === 429 ||
+      (res.status === 403 && /rate limit|abuse/i.test(text)) ||
+      res.status >= 500;
+    if (limited && attempt < BACKOFF.length) {
+      const wait = BACKOFF[attempt];
+      console.log('  ↺ %s 限流（HTTP %d），%ds 后重试 %d/%d', url.split('/').pop(), res.status, wait / 1000, attempt + 1, BACKOFF.length);
+      await sleep(wait);
+      continue;
+    }
     throw new Error(method + ' ' + url + ' -> HTTP ' + res.status + ' :: ' + text.slice(0, 300));
   }
-  return json;
 }
 
 function listFiles() {
@@ -116,25 +143,12 @@ async function main() {
   });
   console.log('待推送文件数:', files.length);
 
-  // 1) blobs
-  const tree = new Array(files.length);
-  let done = 0;
-  await pool(files, 6, async (rel, idx) => {
-    const buf = fs.readFileSync(path.join(ROOT, rel));
-    const r = await gh('POST', `/repos/${OWNER}/${REPO}/git/blobs`, {
-      content: buf.toString('base64'),
-      encoding: 'base64',
-    });
-    tree[idx] = { path: rel, mode: '100644', type: 'blob', sha: r.sha };
-    done += 1;
-    if (done % 20 === 0) console.log('  blobs %d/%d', done, files.length);
-  });
-  console.log('  blobs 完成:', tree.length);
-
-  // 2) 取当前远端 head（空仓库时为 null）
+  // 1) 先取远端 head + tree：拿到远端每个 path 的 blob sha，才能只上传内容变了的文件。
+  //    252 个文件全量重传必撞 secondary rate limit（实测稳定在 ~160 个处被 403 掐断）。
   let parents = [];
   let parentSha = null;
   let branchExists = false;
+  let remoteTree = { tree: [] };
   try {
     const head = await gh('GET', `/repos/${OWNER}/${REPO}/git/ref/heads/${BRANCH}`);
     if (head && head.object && head.object.sha) {
@@ -145,7 +159,38 @@ async function main() {
   } catch (e) {
     /* 空仓库：无 parent */
   }
+  if (parentSha) {
+    const parentCommit = await gh('GET', `/repos/${OWNER}/${REPO}/git/commits/${parentSha}`);
+    if (parentCommit && parentCommit.tree && parentCommit.tree.sha) {
+      remoteTree = await gh('GET', `/repos/${OWNER}/${REPO}/git/trees/${parentCommit.tree.sha}?recursive=1`);
+    }
+  }
   console.log('parents =', parents);
+  const remoteByPath = new Map((remoteTree.tree || []).map((e) => [e.path, e.sha]));
+
+  // 2) blobs —— 内容没变的直接复用远端 sha，不重传
+  const tree = new Array(files.length);
+  let done = 0;
+  let reused = 0;
+  const pacing = Number(process.env.PUSH_BLOB_PACING_MS || 120);
+  await pool(files, Number(process.env.PUSH_BLOB_CONCURRENCY || 2), async (rel, idx) => {
+    const buf = fs.readFileSync(path.join(ROOT, rel));
+    const sha = gitBlobSha(buf);
+    if (remoteByPath.get(rel) === sha) {
+      tree[idx] = { path: rel, mode: '100644', type: 'blob', sha };
+      reused += 1;
+      return;
+    }
+    const r = await gh('POST', `/repos/${OWNER}/${REPO}/git/blobs`, {
+      content: buf.toString('base64'),
+      encoding: 'base64',
+    });
+    tree[idx] = { path: rel, mode: '100644', type: 'blob', sha: r.sha };
+    done += 1;
+    if (done % 20 === 0) console.log('  blobs %d/%d', done, files.length);
+    if (pacing) await sleep(pacing);
+  });
+  console.log('  blobs 完成:', tree.length, '（新传', done, '复用', reused, '）');
 
   // 3) tree：带 base_tree，避免「完整镜像」之外的既有文件被误删
   const treeBody = { tree };

@@ -99,18 +99,11 @@
   margin: 0;
 }
 
-/* 任务清单：勾选框跟文字对齐 */
+/* 任务清单：方框画在 marker 位置，样式在 list-style.css 三处共用 */
 .donote-surface .ProseMirror li[data-item-type='task'] {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  list-style: none;
-}
-
-.donote-surface .ProseMirror li[data-item-type='task'] > input {
-  margin-top: 0.35em;
-  accent-color: var(--accent);
-  flex: none;
 }
 
 .donote-surface .ProseMirror li[data-item-type='task'] > div {
