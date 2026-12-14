@@ -128,6 +128,13 @@ function sanitize(name: string): string {
   return cleaned || '未命名';
 }
 
+/** 冲突副本标题里的时间戳，本地时区到分钟。不用冒号：Windows 文件名不允许 */
+function conflictStamp(now = Date.now()): string {
+  const d = new Date(now);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
 /* ------------------------------ 适配器包装 ------------------------------ */
 
 /**
@@ -804,7 +811,36 @@ export const notesApi = {
   },
 
   /**
+   * 把本地这一版另存为一篇「冲突副本」，就放在原篇同一个目录。
+   *
+   * 策略与 Nextcloud / Dropbox / Syncthing 一致：不打断用户、不丢任何一版。
+   * 原文随后由调用方拉云端那版覆盖，本地这版以带时间戳的新笔记留在列表里，
+   * 想合并时两篇都打开看。
+   *
+   * 标题长度卡在 36 字：`sanitize` 会把整串截到 60，标题一长就会把「（冲突副本 …）」
+   * 这段标记截掉，用户就分不出哪篇是副本了。
+   */
+  async forkConflictCopy(rel: string, raw: string): Promise<{ rel: string; title: string }> {
+    const parsed = parseNote(raw, stemOf(rel), Date.now());
+    const base = (parsed.title || stemOf(rel)).trim().slice(0, 36);
+    // 时间戳只到分钟，且不用冒号：冒号在 Windows 上是非法文件名字符，sanitize 会换成 -
+    const title = `${base}（冲突副本 ${conflictStamp()}）`;
+    const next = await uniqueRel(parentOf(rel), sanitize(title), '.md');
+
+    const meta: NoteMeta = {
+      title,
+      created: parsed.created || Date.now(),
+      updated: Date.now(),
+      tags: parsed.tags ?? [],
+    };
+    await getStorage().write(next, serializeNote(meta, parsed.body));
+    invalidateTree();
+    return { rel: next, title };
+  },
+
+  /**
    * 新建一个**页面**：`<父目录>/<名字>/index.md`。
+   *
    * 页面 = 目录 + index.md，所以是两步：建目录、写正文（WebDAV 没有多步原子操作）。
    */
   async createPage(input: { parent_dir?: string; title?: string; content?: string }) {

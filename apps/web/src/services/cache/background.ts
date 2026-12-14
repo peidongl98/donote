@@ -29,6 +29,8 @@ const GAP_MS = 2_500;
 const IDLE_EMPTY_MS = 10 * 60_000;
 /** 调度心跳 */
 const TICK_MS = 5_000;
+/** 离线时多久探一次连接 */
+const PROBE_MS = 60_000;
 
 export interface BackgroundDeps {
   /** 同步根下所有笔记的相对路径 */
@@ -41,9 +43,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 服务端 mtime 只到秒、本地给的是毫秒，同一秒里分不出先后 */
+function sameSecond(a: number, b: number): boolean {
+  return a !== 0 && b !== 0 && Math.floor(a / 1000) === Math.floor(b / 1000);
+}
+
 export class BackgroundWork {
   private lastActivity = Date.now();
   private nextAllowed = 0;
+  private lastProbe = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   private stopped = false;
@@ -81,12 +89,27 @@ export class BackgroundWork {
       this.stopped ||
       inBackoff() ||
       Date.now() < this.nextAllowed ||
-      Date.now() - this.lastActivity < IDLE_MS ||
-      this.cache.isOffline()
+      Date.now() - this.lastActivity < IDLE_MS
     );
   }
 
   private async tick(): Promise<void> {
+    if (this.busy || this.stopped || inBackoff()) return;
+
+    /*
+     * 离线时既不推也不拉，只定期探一次。
+     *
+     * 离线标记只由「一次成功的请求」清掉，而网络恢复没有可靠事件可依赖（部分 WebView
+     * 不派发 online）。不探的话这个循环会一直空转：网回来了，那几篇改动也不会自己推上去，
+     * 非得用户切一次页或点「立即同步」才动 —— 那就不叫离线优先了。
+     * 60 秒一次 PROPFIND，半小时 30 次，占免费额度 5%。
+     */
+    if (this.cache.isOffline()) {
+      if (Date.now() - this.lastProbe < PROBE_MS) return;
+      this.lastProbe = Date.now();
+      if (!(await this.cache.probe())) return;
+    }
+
     if (this.busyNow()) return;
     this.busy = true;
     try {
@@ -129,22 +152,43 @@ export class BackgroundWork {
 
     let worked = false;
     for (const [path, row] of pending) {
-      let remoteMtime: number | null = null;
+      /*
+       * 🔴 先取走「本地改动之前那一版云端」的指纹与时刻。
+       *
+       * stat() 之后 row 可能已被对齐到云端，而 row 与 pending 里的是同一个对象 ——
+       * 边 stat 边拿 row 去比，两边必然相等，冲突永远查不出来，结果是不声不响地
+       * 拿本地版覆盖云端（对方那篇就此消失）。
+       */
+      const baseEtag = row.etag;
+      const baseMtime = row.mtime;
+      let remote: { etag: string; mtime: number } | null = null;
       try {
-        remoteMtime = (await this.cache.stat(path)).mtime;
+        const stat = await this.cache.stat(path);
+        remote = { etag: stat.etag ?? '', mtime: stat.mtime };
       } catch (error) {
         if (inBackoff()) return worked;
         if (error instanceof StorageError && error.code === 'not_found') {
-          remoteMtime = null; // 云端没有这篇，直接推
+          remote = null; // 云端没有这篇，直接推
         } else {
           return worked; // 还是连不上，等下一轮
         }
       }
 
-      if (remoteMtime !== null && remoteMtime > row.mtime) {
-        this.deps.onConflict(path, row.mtime, remoteMtime);
-        worked = true;
-        continue;
+      /*
+       * 云端有没有被别人动过，先看 etag：坚果云给的是内容指纹，内容变就变，不受时钟影响。
+       * 没有指纹可用时才退回 mtime —— 服务端只到秒、本地是毫秒，同一秒里分不出先后，
+       * 那就当冲突：多留一份副本的代价远小于覆盖掉对方那版。
+       */
+      if (remote !== null) {
+        const changed =
+          baseEtag && remote.etag
+            ? remote.etag !== baseEtag
+            : remote.mtime > baseMtime || sameSecond(remote.mtime, baseMtime);
+        if (changed) {
+          this.deps.onConflict(path, baseMtime, remote.mtime);
+          worked = true;
+          continue;
+        }
       }
 
       const body = await this.cache.localCopy(path);

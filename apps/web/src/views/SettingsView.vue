@@ -353,6 +353,14 @@ async function onDisconnect(): Promise<void> {
         </p>
       </template>
 
+      <div v-if="sync.forked.length" class="conflicts">
+        <p class="conflict-title">以下几篇在别处也被改过，本地这一版已另存为冲突副本</p>
+        <div v-for="title in sync.forked" :key="title" class="conflict">
+          <span class="conflict-path mono">{{ title }}</span>
+        </div>
+        <p class="hint">两篇打开对比，合并后删掉副本即可。</p>
+      </div>
+
       <div v-if="sync.conflicts.length" class="conflicts">
         <p class="conflict-title">以下几篇云端比本地新，选一个版本</p>
         <div v-for="item in sync.conflicts" :key="item.path" class="conflict">

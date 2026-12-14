@@ -231,6 +231,24 @@ export class CachedStorage implements StorageAdapter {
     return this.offline;
   }
 
+  /**
+   * 探一次连接，成功就清掉离线态。
+   *
+   * 离线标记只由「一次成功的请求」清掉，而断网恢复没有可靠的事件可依赖
+   * （部分 WebView 不派发 online）。后台循环一读到离线就空转，网络回来了它也不推 ——
+   * 所以给后台一个便宜的一次性探测：一次 PROPFIND，有网就自己接上。
+   */
+  async probe(): Promise<boolean> {
+    try {
+      await this.inner.list('');
+      this.markOnline();
+      return true;
+    } catch (error) {
+      if (isOffline(error)) this.markOffline();
+      return false;
+    }
+  }
+
   /** 有本地改动还没推上云的笔记数 */
   dirtyCount(): number {
     return Object.values(this.meta.notes).filter((row) => row.dirty).length;
@@ -470,6 +488,8 @@ export class CachedStorage implements StorageAdapter {
         row.mtime = now;
         this.scheduleSave();
         this.markOffline();
+        // markOffline 只在状态翻转时通知，第一次断网之后 dirty 再变就传不出去
+        this.notify();
         return { etag: '', mtime: now };
       }
       throw error;
@@ -582,8 +602,11 @@ export class CachedStorage implements StorageAdapter {
           row.cached = false;
           void this.store.remove(noteFile(entry.path));
         }
-        row.mtime = mtime;
-        row.etag = etag;
+        // 同上：dirty 行的 mtime / etag 是本地改动前那一版云端的样子，不能被对账盖掉
+        if (!row.dirty) {
+          row.mtime = mtime;
+          row.etag = etag;
+        }
         changed = true;
       }
       const folder = parentOf(entry.path);
@@ -658,8 +681,15 @@ export class CachedStorage implements StorageAdapter {
     try {
       const stat = await this.inner.stat(path);
       const row = this.row(path);
-      row.mtime = stat.mtime;
-      row.etag = stat.etag;
+      /*
+       * dirty 行的 mtime / etag 记的是**本地改动之前那一版云端**的样子，是后台判断
+       * 「云端有没有被别人动过」的唯一依据。这里覆盖它们，冲突就永远检测不出来 ——
+       * 后台拿同一个 row 对象去比，两边必然相等，于是一声不响地把云端那版覆盖掉。
+       */
+      if (!row.dirty) {
+        row.mtime = stat.mtime;
+        row.etag = stat.etag;
+      }
       this.scheduleSave();
       this.markOnline();
       return stat;

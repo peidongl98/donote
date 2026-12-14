@@ -303,6 +303,18 @@ function count(method) {
   counters.set(method, (counters.get(method) ?? 0) + 1);
 }
 
+/**
+ * 模拟断网：请求根本发不出去。
+ *
+ * 与 injectFailure 不是一回事 —— 那个改的是服务端返回的状态码，应用看到的是「连上了，
+ * 但服务端有问题」（503/500 之类），不会走离线兜底。断网是 fetch 直接抛，应用才认
+ * `unreachable`。测离线编辑、冲突处置只能用这个。
+ */
+let offline = false;
+function setOffline(next) {
+  offline = !!next;
+}
+
 /** 应用侧入口：接住页面里打到 /nutdav 的所有请求 */
 async function routeHandler(route) {
   const req = route.request();
@@ -311,6 +323,7 @@ async function routeHandler(route) {
   const rel = relFromPathname(new URL(req.url()).pathname);
   if (rel === null) return route.continue();
   return tracked(async () => {
+    if (offline) return route.abort('internetdisconnected');
     if (delayMs) await sleep(delayMs);
     const out = serve(rel, {
       method,
@@ -346,6 +359,8 @@ function patchRequest(ctx) {
     const headers = init.headers ?? {};
     const method = (init.method || 'GET').toUpperCase();
     count(method);
+    // 断网：transport 拿到非 StorageError 的异常才会包成 unreachable
+    if (offline) throw new TypeError('Failed to fetch');
     const out = serve(rel, {
       method,
       depth: headers.Depth ?? headers.depth,
@@ -427,7 +442,7 @@ function sleep(ms) {
 }
 
 module.exports = {
-  seed, putNote, mkdir, mkfile, install, serve, stats, injectFailure,
+  seed, putNote, mkdir, mkfile, install, serve, stats, injectFailure, setOffline,
   relFromPathname, relFromDestination, hrefOf, NODES, PREFIX_PATH,
   setDelay, timing, resetTiming,
 };

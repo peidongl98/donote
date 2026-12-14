@@ -26,6 +26,10 @@ export const useSyncStore = defineStore('sync', () => {
   const dirty = ref(0);
   const cached = ref(0);
   const conflicts = ref<Conflict[]>([]);
+  /** 本次会话里自动生成的冲突副本标题（标题自带时间戳），给界面提示用 */
+  const forked = ref<string[]>([]);
+  /** 已经尝试过自动处置的路径，避免每轮重试都多生成一个副本 */
+  const attempted = new Set<string>();
   const dir = ref('');
   const fallback = ref(false);
   /** 每次缓存层有变化就 +1，用来让下面那些 computed 重新算 */
@@ -50,6 +54,9 @@ export const useSyncStore = defineStore('sync', () => {
     if (conflicts.value.length) return `有 ${conflicts.value.length} 篇内容冲突，需要你选一个版本`;
     if (dirty.value) return `有 ${dirty.value} 篇改动还没同步`;
     if (offline.value) return '连不上网盘，正在用本地缓存';
+    // 没有缓存层 = 本地目录模式（文件本身就是原件，见 webdav.ts 的 startLocal）。
+    // 这时不能说「已同步」—— 没有远端可同步；那个「已存 N 篇」也只能是 0，因为数的是副本。
+    if (!cache.value) return '本地目录 · 不与网盘同步';
     return `已同步 · 本地已存 ${cached.value} 篇`;
   });
 
@@ -89,8 +96,10 @@ export const useSyncStore = defineStore('sync', () => {
         return result.items.map((item) => decodeId(item.id));
       },
       onConflict(path, localMtime, remoteMtime) {
-        if (conflicts.value.some((item) => item.path === path)) return;
-        conflicts.value = [...conflicts.value, { path, localMtime, remoteMtime }];
+        if (!conflicts.value.some((item) => item.path === path)) {
+          conflicts.value = [...conflicts.value, { path, localMtime, remoteMtime }];
+        }
+        adopt(path);
       },
     });
     work.value = worker;
@@ -106,7 +115,47 @@ export const useSyncStore = defineStore('sync', () => {
     offline.value = false;
     dirty.value = 0;
     cached.value = 0;
+    forked.value = [];
+    attempted.clear();
     version.value++;
+  }
+
+  /**
+   * 冲突的处置：把本地这一版另存为「冲突副本」，原文改为跟云端。
+   *
+   * 定这个策略的依据是同类同步工具的通行做法 —— Nextcloud、Dropbox、Syncthing 都是
+   * 「原文保留远端版，本地版存成带时间戳的冲突副本」，谁都不要求用户当场选一边。
+   * 理由也适用于这里：断网时用户根本不知道另一台设备改了什么，选不出来；手机上更是
+   * 连冲突清单都没有，要选也没处点。留两份，事后想合并时两篇都打开看。
+   *
+   * 顺序不能反：先把本地版落成新笔记（这一步失败就什么都不做），再拉云端覆盖原文。
+   * 只尝试一次 —— 每次重试都会再生成一个副本，那会变成文件爆炸。
+   */
+  function adopt(path: string): void {
+    const store = cache.value;
+    if (!store || attempted.has(path)) return;
+    attempted.add(path);
+    void (async () => {
+      try {
+        const raw = await store.localCopy(path);
+        if (raw === null) return;
+        const made = await notesApi.forkConflictCopy(path, raw);
+        forked.value = [...forked.value, made.title];
+        dataVersion.value++;
+        // 副本已经落盘（或进了待推队列），本地这版就不会丢了，原文可以放心跟云端
+        try {
+          await store.acceptRemote(path);
+          conflicts.value = conflicts.value.filter((item) => item.path !== path);
+        } catch {
+          /* 原文还是本地版，留 dirty 下一轮继续推；副本已在 */
+        }
+        version.value++;
+        // dirty / cached 是普通 ref，不是 computed —— 不重新读一次，界面会一直停在旧数字
+        refresh();
+      } catch {
+        /* 副本都没保住，留在 conflicts 里让用户在桌面端手动选 */
+      }
+    })();
   }
 
   /**
@@ -157,6 +206,7 @@ export const useSyncStore = defineStore('sync', () => {
     dirty,
     cached,
     conflicts,
+    forked,
     dir,
     fallback,
     dataVersion,

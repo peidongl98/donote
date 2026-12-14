@@ -61,7 +61,12 @@ onMounted(() => {
           <span class="k">同步</span>
           <span class="v">{{ sync.label }}</span>
         </div>
-        <button type="button" class="wide" :disabled="syncing" @click="syncNow">
+        <p v-if="sync.forked.length" class="fork">
+          {{ sync.forked.length }} 篇在别处也被改过，本地这一版已另存为冲突副本：{{
+            sync.forked.join('、')
+          }}。两篇打开对比，合并后删掉副本即可。
+        </p>
+        <button v-if="sync.usable" type="button" class="wide" :disabled="syncing" @click="syncNow">
           {{ syncing ? '同步中…' : '立即同步' }}
         </button>
       </section>
@@ -88,6 +93,17 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* 冲突副本提示：不是错误，别用红色，和强调色同族即可 */
+.fork {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
 }
 
 .card {
