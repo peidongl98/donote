@@ -19,6 +19,16 @@ export function setBackHandler(fn: Handler | null): void {
 }
 
 /**
+ * 只撤销自己登记的那个。
+ *
+ * 页面切换时「新的挂载」和「旧的卸载」谁先谁后不保证 —— 无条件置 null 会把新页面
+ * 刚登记的处理器擦掉。比对身份之后再清，擦不到就是已经被别人接手了。
+ */
+export function clearBackHandler(fn: Handler): void {
+  if (handler === fn) handler = null;
+}
+
+/**
  * 退回上一页。
  *
  * 用 Vue Router 写在 history.state 里的 back 判断有没有上一页 ——
@@ -32,9 +42,28 @@ export function goBack(router: Router): void {
   else void router.replace('/m');
 }
 
-/** 挂到 window 上，给 Index.ets 的 onBackPress 调用 */
+/** 历史里还有没有上一页（与 goBack 同一判据） */
+function hasPrev(): boolean {
+  return Boolean((window.history.state as { back?: unknown } | null)?.back);
+}
+
+/**
+ * 挂到 window 上，给壳的返回键调用。两件事：
+ *
+ *   __donoteBack     真的往回退（鸿蒙壳的 onBackPress 直接调这个）；
+ *   __donoteCanBack  只回答「退得了吗」，不改任何状态。
+ *
+ * 后者是给安卓壳的：Tauri 那边把返回键交还给应用（见 TauriActivity 的
+ * handleBackNavigation = false），壳要先问一句才知道该退页面还是退出应用 ——
+ * 安卓上在根页面按返回就是关掉应用，不能像鸿蒙那样一律退回列表。
+ */
 export function installBackBridge(router: Router): void {
-  (window as unknown as { __donoteBack?: () => void }).__donoteBack = () => {
+  const w = window as unknown as {
+    __donoteBack?: () => void;
+    __donoteCanBack?: () => boolean;
+  };
+
+  w.__donoteBack = () => {
     const fn = handler;
     if (fn) {
       void fn();
@@ -42,4 +71,7 @@ export function installBackBridge(router: Router): void {
     }
     goBack(router);
   };
+
+  // 编辑页这类「先落盘再退」的页面靠 handler 存在与否判定，其余情况看历史
+  w.__donoteCanBack = () => Boolean(handler) || hasPrev();
 }

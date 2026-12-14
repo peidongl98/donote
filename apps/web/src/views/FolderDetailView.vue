@@ -12,6 +12,7 @@ import AppHeader from '@/components/AppHeader.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
 import NoteCard from '@/components/NoteCard.vue';
 import NoteActionMenu from '@/components/NoteActionMenu.vue';
+import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
 const route = useRoute();
@@ -53,6 +54,23 @@ function startPress(id: string, event: PointerEvent): void {
 function enterSelect(id: string): void {
   if (!sel.selecting) sel.enterSelecting('notes');
   if (id) sel.toggle(id);
+}
+
+/** 顶栏「选择」：进入多选并选中第一条，见 HomeView 同名方法的说明 */
+function startSelect(): void {
+  if (sel.selecting) return;
+  sel.enterSelecting('notes');
+  const first = notes.value[0];
+  if (first) sel.toggle(first.id);
+}
+
+function selectFromMenu(note: NoteSummaryDTO): void {
+  menuNote.value = null;
+  enterSelect(note.id);
+}
+
+function onBlank(): void {
+  if (sel.selecting) sel.exitSelecting();
 }
 
 async function load(): Promise<void> {
@@ -112,13 +130,19 @@ watch(() => sync.dataVersion, load);
 </script>
 
 <template>
-  <div class="page page-full">
+  <div class="page page-full" @click.self="onBlank">
     <AppHeader
       :crumbs="[{ label: '文件夹', to: '/folders' }, { label: folderName }]"
       back
       back-to="/folders"
     >
       <template #actions>
+        <SelectToggle
+          v-if="!loading && notes.length"
+          :selecting="sel.selecting"
+          @start="startSelect"
+          @exit="sel.exitSelecting()"
+        />
         <button class="add" type="button" aria-label="在此文件夹新建笔记" @click="create">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <path d="M12 6v12M6 12h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
@@ -154,6 +178,7 @@ watch(() => sync.dataVersion, load);
           @menu="menuNote = $event"
           @enter="enterSelect"
           @toggle="(id) => sel.toggle(id)"
+          @range="sel.selectRange(allIds, $event)"
           @longpress="enterSelect($event.id)"
         />
       </div>
@@ -173,6 +198,7 @@ watch(() => sync.dataVersion, load);
       :note="menuNote"
       @close="menuNote = null"
       @done="load"
+      @select="selectFromMenu"
     />
   </div>
 </template>

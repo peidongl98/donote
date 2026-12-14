@@ -122,24 +122,15 @@ const routes: RouteRecordRaw[] = [
   { path: '/:pathMatch(.*)*', redirect: () => (__MOBILE__ ? '/m' : '/') },
 ];
 
-/** 这台设备该用哪套界面：移动端构建、手机壳、或窗口本来就窄 */
+/**
+ * 这台设备该用哪套界面。
+ *
+ * 只看构建期常量，不看窗口宽度 —— 桌面壳最小 880px，本来就不可能窄到手机尺寸；
+ * 以前那条 `innerWidth <= 560` 只在浏览器里缩窗口时命中，命中了还会把桌面窗口
+ * 换成移动壳（侧栏消失、Tab 栏冒出来），属于同一件事的第二套判断。删掉。
+ */
 export function useMobileUi(): boolean {
-  if (__MOBILE__) return true;
-  if (typeof window === 'undefined') return false;
-  if (window.innerWidth <= 560) return true;
-  return false;
-}
-
-/** 桌面路径 → 移动端等价路径；不是桌面路径就返回 null */
-function mobilePathOf(path: string): string | null {
-  if (path === '/') return '/m';
-  if (path === '/folders') return '/m/folders';
-  if (path === '/trash') return '/m/trash';
-  if (path === '/settings') return '/m/me';
-  const note = /^\/notes\/(.+)$/.exec(path);
-  if (note) return `/m/note/${note[1]}`;
-  if (/^\/folders\/.+$/.test(path)) return '/m/folders';
-  return null;
+  return __MOBILE__;
 }
 
 /**
@@ -172,19 +163,13 @@ installBackBridge(router);
 
 router.beforeEach((to) => {
   const webdav = useWebdavStore();
-  const mobile = useMobileUi();
 
   if (to.meta.requiresAuth && !webdav.isConnected) {
     return { name: 'login', query: { redirect: to.fullPath } };
   }
   if (to.meta.guestOnly && webdav.isConnected) {
     // 连上之后按设备回各自首页：手机上回 /m，桌面回 /
-    return mobile ? { name: 'm-notes' } : { name: 'home' };
-  }
-  // 手机上撞到桌面路径（旧书签、external link、壳里残留的地址）就地换到移动版
-  if (mobile && !__MOBILE__) {
-    const mapped = mobilePathOf(to.path);
-    if (mapped) return { path: mapped, query: to.query };
+    return __MOBILE__ ? { name: 'm-notes' } : { name: 'home' };
   }
   return true;
 });

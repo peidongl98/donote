@@ -6,9 +6,10 @@
  * 与桌面 HomeView 的区别：没有侧栏、没有右键菜单、没有搜索框 ——
  * 搜索就是底部的那个 Tab，这里不再摆第二个入口。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
+import { clearBackHandler, setBackHandler } from './back';
 import { foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
@@ -157,6 +158,24 @@ watch(() => sync.dataVersion, () => void load());
 const sheet = ref<'' | 'actions' | 'export' | 'move' | 'remove'>('');
 const moveItems = ref<SheetItem[]>([]);
 const busy = ref(false);
+
+/**
+ * 系统返回键先关弹层，再退多选，都没有才让壳去退页面。
+ * 弹层和多选都是「这一页里的临时状态」，按返回直接离开列表会让人以为刚才那步没生效。
+ */
+function onSystemBack(): void {
+  if (sheet.value) {
+    sheet.value = '';
+    return;
+  }
+  exitSelect();
+}
+
+watch([sheet, selecting], () => {
+  setBackHandler(sheet.value || selecting.value ? onSystemBack : null);
+});
+
+onUnmounted(() => clearBackHandler(onSystemBack));
 
 const actionItems: SheetItem[] = [
   { key: 'export', label: '导出为文件' },

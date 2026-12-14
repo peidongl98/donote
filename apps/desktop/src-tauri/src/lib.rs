@@ -220,37 +220,43 @@ pub fn run() {
 
     builder
         .setup(|app| {
-            // 窗口只在桌面端自建。移动端由系统托管唯一的 WebView，多建一个只会崩。
+            // 窗口由这里自建，两端同一份配置。tauri.conf.json 里那条标着 create:false，
+            // 框架的 setup() 只自动创建 create:true 的窗口（app.rs），所以桌面和安卓都得自己建
+            // —— 少建这一个，安卓上就是一个没有 WebView 的白屏 Activity。
             //
-            // 桌面端不交给 tauri.conf.json 里那条（那边标了 create:false）的原因：
-            // 绿色版要把 WebView 的数据目录（连接配置就存在它的 localStorage 里）也搬进
-            // 解压目录，而 Windows 上 Tauri 会强制使用 %LOCALAPPDATA% 下的固定目录，
-            // 只有自己建窗口才换得掉。窗口参数仍从 conf 读，不重复第二份。
-            #[cfg(desktop)]
-            {
-                let config = app
-                    .config()
-                    .app
-                    .windows
-                    .iter()
-                    .find(|w| w.label == "main")
-                    .cloned()
-                    .ok_or_else(|| "tauri.conf.json 里找不到 main 窗口".to_string())?;
-                let mut window_builder =
-                    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
-                if let Some(profile) = portable_root().map(|root| root.join("webview")) {
-                    let _ = std::fs::create_dir_all(&profile);
-                    window_builder = window_builder.data_directory(profile);
-                }
-                let window = window_builder.build()?;
+            // 不改成 create:true 的原因：绿色版要把 WebView 的数据目录（连接配置就存在它的
+            // localStorage 里）也搬进解压目录，而 Windows 上 Tauri 会强制使用
+            // %LOCALAPPDATA% 下的固定目录，只有自己建窗口才换得掉。窗口参数仍从 conf 读。
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or_else(|| "tauri.conf.json 里找不到 main 窗口".to_string())?;
+            let window_builder =
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
 
-                // 窗口是无边框的，圆角要向系统要（Win10 上会失败，忽略）
-                #[cfg(target_os = "windows")]
-                if let Ok(hwnd) = window.hwnd() {
-                    corners::round(hwnd.0);
+            // 数据目录只对桌面（绿色版）有意义，移动端用系统给 WebView 的位置
+            #[cfg(desktop)]
+            let window_builder = match portable_root().map(|root| root.join("webview")) {
+                Some(profile) => {
+                    let _ = std::fs::create_dir_all(&profile);
+                    window_builder.data_directory(profile)
                 }
+                None => window_builder,
+            };
+
+            let window = window_builder.build()?;
+
+            // 窗口是无边框的，圆角要向系统要（Win10 上会失败，忽略）
+            #[cfg(target_os = "windows")]
+            if let Ok(hwnd) = window.hwnd() {
+                corners::round(hwnd.0);
             }
-            let _ = app;
+
+            let _ = &window;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

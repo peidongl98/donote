@@ -12,6 +12,7 @@ import AppHeader from '@/components/AppHeader.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
 import NoteCard from '@/components/NoteCard.vue';
 import NoteActionMenu from '@/components/NoteActionMenu.vue';
+import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import ImportButton from '@/components/ImportButton.vue';
 
@@ -61,6 +62,43 @@ function enterSelect(id: string): void {
   if (id) sel.toggle(id);
 }
 
+/**
+ * 顶栏「选择」：进入多选并选中第一条。
+ *
+ * 不选任何一条的话，底下的批量栏会显示「已选 0 项」，所有操作都按不动 ——
+ * 用户会以为按钮坏了。选上第一条，栏里的动作立刻可用，也给了 Shift 范围选的锚点。
+ */
+function startSelect(): void {
+  if (sel.selecting) return;
+  sel.enterSelecting('notes');
+  const first = notes.value[0];
+  if (first) sel.toggle(first.id);
+}
+
+/** 右键菜单里的「选择」：关菜单 + 从这一条开始多选 */
+function selectFromMenu(note: NoteSummaryDTO): void {
+  menuNote.value = null;
+  enterSelect(note.id);
+}
+
+/** 点页面空白处退出多选（列表以外的区域） */
+function onBlank(): void {
+  if (sel.selecting) sel.exitSelecting();
+}
+
+/**
+ * 鼠标一进列表区，就开始取编辑器那个 chunk（817KB）。
+ *
+ * 从「划过列表」到「真的点开某篇」通常有几百毫秒，正好够下载与解析；
+ * 不这么做的话，点开笔记那一下要先等 chunk 到齐，白屏半秒。只跑一次。
+ */
+let editorWarmed = false;
+function warmEditor(): void {
+  if (editorWarmed) return;
+  editorWarmed = true;
+  setTimeout(() => void import('@/views/NoteEditView.vue'), 220);
+}
+
 function onPick(id: string): void {
   if (sel.selecting) sel.toggle(id);
   else enterSelect(id);
@@ -70,9 +108,6 @@ function onToggle(id: string): void {
   sel.toggle(id);
 }
 
-const subtitle = computed(() =>
-  total.value ? `${total.value} 篇笔记` : '在这里写下第一条笔记',
-);
 const folderNames = computed<Record<string, string>>(() =>
   Object.fromEntries(folders.value.map((f) => [f.id, f.name])),
 );
@@ -168,11 +203,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" @click.self="onBlank">
     <AppHeader :crumbs="[{ label: '全部笔记' }]">
       <template #actions>
-        <!-- 顶栏也放一个导入：拖放之外还得有个明确入口（触屏尤其） -->
-        <ImportButton label="导入" @done="refresh" />
+        <SelectToggle
+          v-if="!loading && notes.length"
+          :selecting="sel.selecting"
+          @start="startSelect"
+          @exit="sel.exitSelecting()"
+        />
+        <!-- 顶栏也放一个导入：拖放之外还得有个明确入口（触屏尤其）。多选时让位 -->
+        <ImportButton v-if="!sel.selecting" label="导入" @done="refresh" />
       </template>
     </AppHeader>
 
@@ -192,11 +233,11 @@ onBeforeUnmount(() => {
           <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
         <input v-model="keyword" type="search" placeholder="搜索标题或正文" aria-label="搜索笔记" />
+        <!-- 篇数并进搜索框右侧：原来是单独一行「117 篇笔记」，白占一条横带 -->
+        <span v-if="total" class="search-count">{{ total }} 篇</span>
       </div>
 
-      <p class="section-title">{{ subtitle }}</p>
-
-      <div class="list-wrap">
+      <div class="list-wrap" @pointerenter="warmEditor">
         <EmptyState v-if="loading" loading title="加载中" />
 
         <EmptyState
@@ -227,11 +268,12 @@ onBeforeUnmount(() => {
             :folder-name="note.path_label || (note.folder_id ? folderNames[note.folder_id] : null)"
             :selectable="sel.selecting"
             :selected="sel.has(note.id)"
-            :style="{ animationDelay: `${Math.min(index, 8) * 45}ms` }"
-            class="pop"
+            :class="{ pop: index < 6 }"
+            :style="index < 6 ? { animationDelay: `${index * 40}ms` } : undefined"
             @menu="menuNote = $event"
             @enter="enterSelect"
             @toggle="onToggle"
+            @range="sel.selectRange(allIds, $event)"
             @longpress="enterSelect($event.id)"
           />
         </div>
@@ -254,13 +296,27 @@ onBeforeUnmount(() => {
       @done="refresh"
     />
 
-    <NoteActionMenu :note="menuNote" @close="menuNote = null" @done="refresh" />
+    <NoteActionMenu
+      :note="menuNote"
+      @close="menuNote = null"
+      @done="refresh"
+      @select="selectFromMenu"
+    />
   </div>
 </template>
 
 <style scoped>
 .list-wrap {
   margin-top: 0;
+}
+
+/* 搜索框右侧的篇数：不参与输入区拉伸，窗口再窄也留在那一行的右端 */
+.search-count {
+  flex: none;
+  padding-left: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
 }
 
 /* 列表项错位淡入 */

@@ -20,19 +20,19 @@ const AppSidebar = __MOBILE__ ? null : defineAsyncComponent(() => import('@/comp
 const route = useRoute();
 const ui = useUiStore();
 
-/** 这台设备走哪套壳：手机（含鸿蒙/安卓）用 MobileShell，桌面用侧栏 + 内容列 */
-const mobile = computed(() => useMobileUi());
+/** 这台设备走哪套壳：手机（鸿蒙/安卓）用 MobileShell，桌面用侧栏 + 内容列 */
+const mobile = useMobileUi();
 
 // 移动端阅读态的顶栏收放（桌面端是空操作，见 utils/auto-hide-bars）
-if (!mobile.value) installAutoHideBars();
+if (!mobile) installAutoHideBars();
 
 /** 换页时把顶栏放回来：新页面第一眼要看得见「这是哪儿」和抽屉按钮 */
 watch(() => route.fullPath, () => {
-  if (!mobile.value) resetBars();
+  if (!mobile) resetBars();
 });
 
 /** 登录页没有导航；其余已连接页面都挂侧边栏 */
-const showShell = computed(() => route.meta.requiresAuth === true && !mobile.value);
+const showShell = computed(() => route.meta.requiresAuth === true && !mobile);
 
 /**
  * 回收站自动清理的**启动检查**：侧栏一出现（也就是连上之后）跑一次。

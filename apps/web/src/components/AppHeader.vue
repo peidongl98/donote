@@ -35,7 +35,7 @@ withDefaults(
     /**
      * 手机上只留按钮、不留字（标题 / 面包屑 / 抽屉按钮都收掉）。
      * 编辑页用：那一页的标题就在顶栏正下方，重复一遍只会把按钮挤出去。
-     * 桌面端不受影响 —— 这个开关只在 `html[data-device='phone']` 下生效。
+     * 手机壳里这个页面根本不渲染（走 MobileShell），所以只对桌面与平板生效。
      */
     bare?: boolean;
   }>(),
@@ -450,16 +450,16 @@ html[data-touch='1'] .crumb {
 }
 
 /*
- * 手机：当前页名按剩余宽度截断成「pract…」。
+ * 触屏：当前页名按剩余宽度截断成「pract…」。
  * 不写这两条的话，flex 会把这段文字压到只剩一个字的宽度 ——
  * 编辑页实测就剩「p」加半个标点，看着像坏了。
  */
-html[data-device='phone'] .crumbs {
+html[data-touch='1'] .crumbs {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-html[data-device='phone'] .crumb {
+html[data-touch='1'] .crumb {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -468,45 +468,6 @@ html[data-device='phone'] .crumb {
 
 html[data-touch='1'] .sep {
   display: none;
-}
-
-/* 手机：再放大一档，让拇指点得准 */
-html[data-device='phone'] .icon-btn {
-  width: 44px;
-  height: 44px;
-}
-
-html[data-device='phone'] .topbar {
-  padding-left: 8px;
-  padding-right: 8px;
-}
-
-/*
- * 手机：主题开关让位。
- * 编辑页这一排是 6 个 44px 图标 + 更多 + 主题，378 CSS px 上还差 20px ——
- * 实测主题开关整块被推出右边界，只看得见半个太阳。主题在设置页里照样能切，
- * 顶栏优先留给「撤销 / 重做 / 源码 / 更多」这些编稿时真正按的键。
- */
-html[data-device='phone'] .actions > .toggle {
-  display: none;
-}
-
-/*
- * 手机上的「只留按钮」形态（编辑页用，见 NoteEditView 的 bare）。
- *
- * 这个页面的标题就在顶栏正下方，面包屑再写一遍只会把右侧那排按钮挤出屏幕；
- * 抽屉按钮也一并收掉 —— 主页按钮回列表，要导航从列表页开抽屉。
- * 桌面端不受影响：这些规则都挂在 data-device='phone' 下面。
- */
-html[data-device='phone'] .topbar.is-bare .menu-btn,
-html[data-device='phone'] .topbar.is-bare .crumbs,
-html[data-device='phone'] .topbar.is-bare .titles {
-  display: none;
-}
-
-/* 只剩按钮了，右侧那排靠右对齐，不再被标题占位影响 */
-html[data-device='phone'] .topbar.is-bare .actions {
-  margin-left: auto;
 }
 
 /* ==========================================================================

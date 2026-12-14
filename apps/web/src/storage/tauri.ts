@@ -20,6 +20,32 @@ function markMobileShell(): void {
 }
 
 /**
+ * 系统栏高度写进 --safe-top / --safe-bottom（单位 CSS px）。
+ *
+ * Android 15 起窗口强制全屏铺满，而 WebView 里 env(safe-area-inset-*) 恒为 0，
+ * 底部 Tab 栏会被系统手势条压住。壳在 onWebViewCreate 里挂了个 JS 接口把
+ * systemBars 的高度报过来，这里读一次落成变量 —— 与鸿蒙那一侧同一组变量，
+ * 只是来源不同（storage/harmony.ts）。
+ *
+ * 读不到就什么都不写，让 tokens.css 里的 env() 默认值兜着。
+ */
+function applyShellInsets(): void {
+  let raw = '';
+  try {
+    raw = window.DoNoteAndroid?.insets?.() ?? '';
+  } catch {
+    raw = '';
+  }
+  if (!raw) return;
+
+  const [top, bottom] = raw.split(',');
+  const el = document.documentElement;
+  // 没量完时壳报的是 0，写进去等于没写，跳过免得盖掉 CSS 里的 env()
+  if (Number(top) > 0) el.style.setProperty('--safe-top', `${Number(top)}px`);
+  if (Number(bottom) > 0) el.style.setProperty('--safe-bottom', `${Number(bottom)}px`);
+}
+
+/**
  * 把传输层与凭据存储换成端上的原生实现。必须在挂载前调用一次。
  * 不在 Tauri 里跑时直接返回 false，什么都不改。
  */
@@ -27,6 +53,10 @@ export function installTauriBridge(): boolean {
   if (!isTauriRuntime()) return false;
 
   markMobileShell();
+
+  // 首次量完就被系统栏监听改写，横竖屏切换时按新值重读一次
+  applyShellInsets();
+  window.addEventListener('resize', applyShellInsets);
 
   // 请求走 Rust reqwest，不经浏览器网络栈 → 不受 WebDAV 服务的跨域限制
   // （远端域名由 src-tauri/capabilities/default.json 放行）

@@ -136,14 +136,6 @@ html[data-touch='1'] {
   --content-max: 100%;
 }
 
-/*
- * 手机：侧栏是抽屉（见 AppSidebar / layout store），**盖在内容上**，不再让位。
- * 平板仍是两栏常驻 —— 那里两侧都还撑得住，抽屉反而白丢一屏导航。
- */
-html[data-device='phone'][data-sidebar='open'] {
-  --content-offset: 0px;
-}
-
 /* 拖拽调宽进行中：关掉跟随动画，并压住文本选中，免得拖到一半选中一片字 */
 html[data-resizing] {
   --follow-dur: 0ms;

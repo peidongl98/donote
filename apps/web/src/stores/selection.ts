@@ -18,6 +18,11 @@ export const useSelectionStore = defineStore('selection', () => {
   const source = ref<SelectionSource>('list');
   /** 每次改动都换一个新 Set：Vue 靠引用变化触发更新 */
   const selectedIds = ref<Set<string>>(new Set());
+  /**
+   * 范围选的锚点：最近一次单击 / 长按的那条。
+   * Shift+点击从这里拉到目标位置，语义与资源管理器一致（替换成整段）。
+   */
+  const anchor = ref<string | null>(null);
 
   const selecting = computed(() => mode.value === 'selecting');
   const count = computed(() => selectedIds.value.size);
@@ -28,11 +33,13 @@ export const useSelectionStore = defineStore('selection', () => {
     source.value = from;
     mode.value = 'selecting';
     selectedIds.value = new Set();
+    anchor.value = null;
   }
 
   function exitSelecting(): void {
     mode.value = 'idle';
     selectedIds.value = new Set();
+    anchor.value = null;
   }
 
   function toggle(id: string): void {
@@ -40,6 +47,25 @@ export const useSelectionStore = defineStore('selection', () => {
     if (next.has(id)) next.delete(id);
     else next.add(id);
     selectedIds.value = next;
+    anchor.value = id;
+  }
+
+  /**
+   * Shift+点击：把锚点到目标之间的这一段整段选中。
+   *
+   * 没有锚点（刚进多选、还没点过任何一条）时退化成单选那一条 —— 比什么都不做更像
+   * 「我确实点了」。跨越列表顺序由调用方传进来的 `all` 决定，store 不猜。
+   */
+  function selectRange(all: string[], id: string): void {
+    const from = anchor.value ? all.indexOf(anchor.value) : -1;
+    const to = all.indexOf(id);
+    if (from < 0 || to < 0) {
+      toggle(id);
+      return;
+    }
+    const start = Math.min(from, to);
+    const end = Math.max(from, to);
+    selectedIds.value = new Set(all.slice(start, end + 1));
   }
 
   function selectAll(all: string[]): void {
@@ -69,12 +95,14 @@ export const useSelectionStore = defineStore('selection', () => {
     context,
     source,
     selectedIds,
+    anchor,
     selecting,
     count,
     ids,
     enterSelecting,
     exitSelecting,
     toggle,
+    selectRange,
     selectAll,
     clear,
     retain,

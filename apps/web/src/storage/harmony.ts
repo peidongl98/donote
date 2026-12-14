@@ -60,10 +60,9 @@ function markDevice(): void {
   }
   if (!type) return;
   const el = document.documentElement;
-  el.setAttribute('data-device', type);
   /*
-   * 只有手机和平板要「触控尺寸 + 放大字号」。
-   * 2in1（鸿蒙 PC）是有键盘鼠标的大屏，按桌面排版更合适 —— 那里窗口宽度也够。
+   * 只标「手指输入」。界面形态不在这里 —— 鸿蒙包整包都是 phone（构建期 __MOBILE__），
+   * 已经写在 <html data-ui> 上。2in1（鸿蒙 PC）是键盘鼠标，不给 data-touch。
    */
   if (type === 'phone' || type === 'tablet') {
     el.setAttribute('data-touch', '1');

@@ -31,6 +31,19 @@ const isDesktop = !!process.env.TAURI_ENV_PLATFORM;
  */
 const isHarmony = !!process.env.DONOTE_WEB_HARMONY;
 
+/**
+ * 是不是「手机壳」的那次构建。
+ *
+ * 桌面/网页 = false；鸿蒙与安卓 = true。安卓由 tauri CLI 注入 TAURI_ENV_PLATFORM，
+ * 不需要额外的环境变量 —— 少一个要记得传的开关。
+ *
+ * 🔴 这是**唯一**决定界面形态的信号。以前还有 innerWidth <= 560、data-device、
+ * data-touch 三套判断，同一条样式在不同页面读不同的那一个，才会出现「桌面像手机」
+ * 或「手机留了桌面留白」这种对不上的情况。现在形态在构建期就定死，
+ * 运行时只写一次 <html data-ui="phone|desktop">，CSS 和 JS 都读它。
+ */
+const isMobileBuild = !!process.env.DONOTE_WEB_MOBILE || process.env.TAURI_ENV_PLATFORM === 'android';
+
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
@@ -42,7 +55,7 @@ export default defineConfig({
      * 这不是开关，是**编译期常量**：条件必须是字面量，rollup 才能把死分支连同
      * 里面的动态 import 一起删掉。
      */
-    __MOBILE__: JSON.stringify(!!process.env.DONOTE_WEB_MOBILE),
+    __MOBILE__: JSON.stringify(isMobileBuild),
   },
   /*
    * 鸿蒙那边是 ArkWeb 从 rawfile 里加载页面，页面 URL 形如 resource://rawfile/www/index.html。
@@ -52,6 +65,17 @@ export default defineConfig({
   base: process.env.DONOTE_WEB_BASE ?? '/',
   plugins: [
     vue(),
+    {
+      /*
+       * 界面形态写进 <html data-ui>，由构建期决定。
+       *
+       * 首帧就要生效：放在 index.html 里，CSS 不用等 JS 跑完，避免先闪一下桌面布局。
+       * 值只有两个 —— phone / desktop，与编译期常量 __MOBILE__ 恒等。
+       */
+      name: 'donote-ui-mode',
+      transformIndexHtml: (html) =>
+        html.replace('<html', `<html data-ui="${isMobileBuild ? 'phone' : 'desktop'}"`),
+    },
     VitePWA({
       /**
        * 桌面端不注册 Service Worker。

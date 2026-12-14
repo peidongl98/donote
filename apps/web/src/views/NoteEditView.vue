@@ -1710,7 +1710,7 @@ html[data-touch='1'] .width-grip {
 }
 
 /* 手机 */
-html[data-device='phone'] .icon-btn {
+html[data-touch='1'] .icon-btn {
   width: 44px;
   height: 44px;
 }
@@ -1719,15 +1719,15 @@ html[data-device='phone'] .icon-btn {
  * 源码切换在手机上收进「更多」菜单了（顶栏只留 主页 / 返回 / 撤销 / 重做 / 更多）。
  * 这条得写在这里而不是 AppHeader：这个按钮在本组件的模板里，只认本组件的 scope id。
  */
-html[data-device='phone'] .mode-btn {
+html[data-touch='1'] .mode-btn {
   display: none;
 }
 
-html[data-device='phone'] .title-input {
+html[data-touch='1'] .title-input {
   font-size: 22px;
 }
 
-html[data-device='phone'] .body {
+html[data-touch='1'] .body {
   /* padding-top 不在这里改：上面触屏那条已经把它换成了「让开固定顶栏」的算式 */
   gap: var(--sp-1);
 }
@@ -1750,7 +1750,7 @@ html[data-device='phone'] .body {
   display: none;
 }
 
-html[data-device='phone'] .sheet-item.is-phone-only {
+html[data-touch='1'] .sheet-item.is-phone-only {
   display: block;
 }
 </style>

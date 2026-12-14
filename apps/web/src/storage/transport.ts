@@ -34,20 +34,20 @@ export function isMobileShell(): boolean {
 }
 
 /**
- * 把设备形态写到 <html>，触屏排版（data-touch / data-device）全靠这一处。
+ * 标记「这台设备用手指输入」，只影响命中区大小与悬停效果（data-touch）。
+ *
+ * 界面形态不在这里决定 —— 那由构建期的 `__MOBILE__` 一次定死，写在 <html data-ui>。
+ * 两者分开是有意的：触屏笔记本是桌面布局 + 手指输入，平板同理，不能一概当手机。
  *
  * 三个来源都会走到这里，谁先写谁算数：鸿蒙壳问原生（storage/harmony.ts）、
  * Android 壳自己按 UA 判（storage/tauri.ts）、浏览器直连时由 main.ts 兜底。
- * 已经有值就不再覆盖 —— 壳的判断比 UA 准。
  */
 export function markTouchDevice(): void {
   if (typeof document === 'undefined') return;
   const el = document.documentElement;
-  if (el.hasAttribute('data-device')) return;
+  if (el.hasAttribute('data-touch')) return;
   if (!/Android|iPhone|iPad|iPod|HarmonyOS/i.test(navigator.userAgent)) return;
-  const shortEdge = Math.min(window.innerWidth, window.innerHeight);
   el.setAttribute('data-touch', '1');
-  el.setAttribute('data-device', shortEdge < 600 ? 'phone' : 'tablet');
 }
 
 /**

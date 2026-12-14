@@ -17,6 +17,8 @@ const emit = defineEmits<{
   /** 悬停勾选框：进入多选并选中这一条 */
   enter: [id: string];
   toggle: [id: string];
+  /** Shift+点击：从锚点整段选中 */
+  range: [id: string];
   longpress: [note: NoteSummaryDTO];
 }>();
 
@@ -28,20 +30,29 @@ const uncached = computed(() => !props.note.deleted_at && !sync.hasCopy(props.no
 const press = useLongPress(() => emit('longpress', props.note));
 
 /**
- * 多选态和长按都要拦掉跳转。
+ * 多选、长按、修饰键都要拦掉跳转。
  *
  * 🔴 必须在**捕获阶段**拦：`RouterLink` 自己的 `onClick` 挂在 `<a>` 上、在目标阶段跑，
  * 比模板上写的冒泡处理器更早，它那边 `guardEvent` 已经检查过 `defaultPrevented` 了 ——
  * 在冒泡里 `preventDefault` 是拦不住的，实测会照跳。捕获阶段在卡片上先跑才来得及改这次事件。
+ *
+ * 三个入口共用这一处：
+ * - Shift+点击 → 从锚点整段选中（资源管理器的语义）
+ * - Ctrl/⌘+点击 → 切换这一条（不进多选也能开始选）
+ * - 多选态下点击 → 切换；非多选态 → 交给 RouterLink 跳转
  */
 function onCapture(event: MouseEvent): void {
   // 卡片上的按钮各有各的活（勾选框切换、⋯ 开菜单），放它们走自己的路
   if ((event.target as HTMLElement | null)?.closest('button')) return;
   const long = press.consume();
-  if (!props.selectable && !long) return;
+  const range = event.shiftKey;
+  const mod = event.ctrlKey || event.metaKey;
+  if (!props.selectable && !long && !range && !mod) return;
   event.preventDefault();
   event.stopPropagation();
-  if (props.selectable && !long) emit('toggle', props.note.id);
+  if (range) emit('range', props.note.id);
+  else if (props.selectable && !long) emit('toggle', props.note.id);
+  else emit('enter', props.note.id);
 }
 
 /** 悬停勾选框既是「进多选」也是「在多选里换选中」 */
@@ -89,12 +100,39 @@ function onMenu(): void {
 
     <RouterLink class="main" :to="`/notes/${note.id}`">
       <div class="top">
-        <!-- 目录名与笔记名可以同名，前缀图标用来区分两者 -->
-        <h3 class="title">📄 {{ note.title }}</h3>
+        <!--
+          目录名与笔记名可以同名，靠图标区分两者。
+          用 SVG 而不是 📄 emoji：emoji 在 Windows / 鸿蒙 / 安卓上字形各不一样，
+          同一份列表在三端看着像三套字体。
+        -->
+        <h3 class="title">
+          <svg class="kind" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path
+              d="M6 3.75h9.5a2.75 2.75 0 0 1 2.75 2.75v13.75H8.75A2.75 2.75 0 0 1 6 17.5V3.75Z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <path d="M9.5 9h5M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <span class="t">{{ note.title }}</span>
+        </h3>
         <time class="time">{{ formatTime(note.updated_at) }}</time>
       </div>
       <p v-if="excerpt" class="excerpt">{{ excerpt }}</p>
-      <span v-if="folderName" class="folder">📁 {{ folderName }}</span>
+      <span v-if="folderName" class="folder">
+        <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+          <path
+            d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.5h6A2.5 2.5 0 0 1 20 10v6.5A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linejoin="round"
+          />
+        </svg>
+        {{ folderName }}
+      </span>
       <span v-if="note.deleted_at" class="deleted">已删除</span>
     </RouterLink>
 
@@ -112,17 +150,32 @@ function onMenu(): void {
 .card {
   position: relative;
   border-radius: var(--r-lg);
+  /*
+   * 视口外的卡片不参与布局与绘制。
+   *
+   * 117 篇一次排完，每张卡里还有标题、两行摘要、时间、勾选框 —— 首屏要算一千多个
+   * 布局节点。content-visibility 让浏览器跳过屏幕外那些，滚动时才补。
+   * contain-intrinsic-size 给一个估算高度，滚动条长度不会随着渲染推进乱跳。
+   */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 112px;
   transition:
     transform var(--dur) var(--ease-spring),
     box-shadow var(--dur) var(--ease-smooth);
 }
 
+/*
+ * 悬停只提阴影，不做位移。
+ *
+ * 原来整卡 translateY(-2px)：一屏十几张卡，鼠标从上划到下，走过的每一行都往上跳一下，
+ * 长列表里看久了很闹。阴影变化同样能说明「鼠标在这儿」，但不牵动布局。
+ */
 .card:hover {
-  transform: translateY(-2px);
+  box-shadow: var(--shadow-2);
 }
 
 .card:active {
-  transform: scale(0.99);
+  transform: scale(0.995);
 }
 
 .main {
@@ -144,8 +197,21 @@ function onMenu(): void {
 
 .title {
   flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
+}
+
+.title .kind {
+  flex: none;
+  color: var(--text-2);
+}
+
+/* 省略号要落在文字这一层：flex 容器自己不做 text-overflow */
+.title .t {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -218,7 +284,9 @@ html[data-touch='1'] .excerpt {
 
 .folder,
 .deleted {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-top: var(--sp-1);
   padding: 2px 8px;
   border-radius: var(--r-pill);

@@ -19,7 +19,7 @@ const props = defineProps<{
   note: NoteSummaryDTO | null;
 }>();
 
-const emit = defineEmits<{ close: []; done: [] }>();
+const emit = defineEmits<{ close: []; done: []; select: [note: NoteSummaryDTO] }>();
 
 const ui = useUiStore();
 const editing = useEditingStore();
@@ -71,6 +71,16 @@ function openMove(): void {
   moveOpen.value = true;
 }
 
+/**
+ * 「选择」：从这一条开始多选。
+ *
+ * 右键菜单是桌面端最顺手的入口 —— 想批量处理时，人在某一条上，右键就能进入选择，
+ * 不用先去找顶栏那个按钮、再回头找这一条。
+ */
+function pick(): void {
+  if (props.note) emit('select', props.note);
+}
+
 async function moveTo(folderId: string | null): Promise<void> {
   const note = props.note;
   if (!note) return;
@@ -112,6 +122,7 @@ async function softDelete(): Promise<void> {
 
           <p v-if="locked" class="sheet-lock">这篇笔记正在编辑中，先离开编辑页再来操作</p>
 
+          <button type="button" class="sheet-item" :disabled="busy" @click="pick">选择</button>
           <button
             type="button"
             class="sheet-item"

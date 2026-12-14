@@ -1,11 +1,11 @@
 {
-  "version": "0.4.18",
-  "notes": "0.4.18：多选笔记后按格式（HTML/Word）打包 ZIP 一键导出；手机端导出走系统分享（微信/QQ/钉钉）并自动清理临时文件；桌面端侧栏树支持 Ctrl/Cmd 多选。",
-  "pub_date": "2026-12-08T18:35:32Z",
+  "version": "0.4.19",
+  "notes": "0.4.19：三端一起重构设备形态（构建期定死手机/桌面，去掉运行期宽度判据与抽屉分支，解决两套布局互相打架）；桌面端补齐鼠标多选（顶栏「选择」、Ctrl/⌘ 点击叠加、Shift 范围选、右键菜单、Esc 或点空白退出）；列表性能与观感整理（视口外卡片不参与布局绘制、编辑器按需预取、入场动画只给首屏前几张、卡片悬停不再位移、列表图标改内联 SVG、篇数并进搜索框）。安卓端修复：白屏（壳里没有创建 WebView）、手势条压住底部 Tab 栏、系统返回键无效、状态栏图标不跟应用主题。",
+  "pub_date": "2026-12-14T06:54:37Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGhacnpINUFtZWtxaW1NSGxsWFZ5MFg5RmtZakd1Mi9DM2pPQkxvRHFXOUtReCtoMmVBcGRQRjZic2dTeVFnZm92ZmlTYXhYeURGVHpEV3UwSjhGNUE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzU0OTMyCWZpbGU6RG9Ob3RlXzAuNC4xOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjE4Ck5VN1VLdWVnNzc1SDZWZExkZDVHSHF1em5ZbHZDUWJQSFVGWUJvWElUajBnUmJUSmpxQmxCcHpObUVHTnFmSTlzTmxCcGtRY0xFS2FnN2lOYkxDOENRPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.18-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGlmODdHTDRaaXpZdWd2alhpaE0rZGlvRERyb01ZTDRyUUZSMEE5SWo0ZUZXU2tzeU9RN2VIYnk5SzRscWRRcmNVVElJR2NKVE1tUG9JNkJLL1krUFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjMxMjc2CWZpbGU6RG9Ob3RlXzAuNC4xOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjE5CmtGem5aeVNoQXg4R1k0TXc4Mng3TGVtUFBNMXlIK1l5VlhKSUNIRFJCY1I4dWh6MHpRWkxIOFVOVGhBMHhZQkNYZDhLVDRNVlJHbTVRdmF0UlM4REN3PT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.19-win-x64.exe"
     }
   }
 }

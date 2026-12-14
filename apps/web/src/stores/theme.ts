@@ -28,9 +28,25 @@ export const useThemeStore = defineStore('theme', () => {
   const theme = ref<Theme>('dark');
   const follow = ref<boolean>(readFollow());
 
+  /**
+   * 系统栏图标跟着应用主题翻。
+   *
+   * 窗口是全屏铺满的（安卓壳里 enableEdgeToEdge），状态栏图标的深浅默认跟**系统**
+   * 的深浅走，跟应用里手动选的主题不是一回事 —— 系统浅色 + 应用选了深色时，
+   * 深色图标就压在深色背景上。壳那边只留了这一个开关（MainActivity.setDarkTheme）。
+   */
+  function syncSystemBars(next: Theme): void {
+    try {
+      window.DoNoteAndroid?.setDarkTheme?.(next === 'dark');
+    } catch {
+      // 老壳没有这个方法，视觉上少一处跟随，不影响使用
+    }
+  }
+
   function apply(next: Theme): void {
     theme.value = next;
     document.documentElement.setAttribute('data-theme', next);
+    syncSystemBars(next);
   }
 
   /** 与 index.html 内联脚本保持同一判断口径，避免二次跳变 */

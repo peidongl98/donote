@@ -40,12 +40,28 @@ const NODES = new Map(); // rel -> { dir:true, mtime } | { dir:false, body:Buffe
 
 const nowMs = () => Date.now();
 
+/**
+ * 父目录的 mtime 跟着子项变化。
+ *
+ * 真实 WebDAV（坚果云）里，往目录里加 / 删一个文件，那个目录的 getlastmodified 一定会变。
+ * 假 DAV 早先没模拟这一条，于是「先 putNote 造数据、再刷新列表」的脚本会一直看到空列表 ——
+ * 客户端的副本层看到目录 mtime 没动，判定「云端没变」，不重新列目录。
+ */
+function touchParent(rel) {
+  const at = rel.lastIndexOf('/');
+  const parent = at < 0 ? '' : rel.slice(0, at);
+  const node = NODES.get(parent);
+  if (node && node.dir) node.mtime = nowMs();
+}
+
 function mkdir(rel) {
   NODES.set(rel, { dir: true, mtime: nowMs() });
+  touchParent(rel);
 }
 function mkfile(rel, body, mtime) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body ?? ''), 'utf8');
   NODES.set(rel, { dir: false, body: buf, etag: `mock-${++etagSeq}`, mtime: mtime ?? nowMs() });
+  touchParent(rel);
 }
 
 /** 确定性种子：**空保险库 + 空的 .trash**，其余内容全由套件自己造。 */

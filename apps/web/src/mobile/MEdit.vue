@@ -16,7 +16,7 @@ import { useUiStore } from '@/stores/ui';
 import { pickImage } from '@/services/pick-image';
 import { uploadAttachment } from '@/services/attachments';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
-import { goBack, setBackHandler } from './back';
+import { clearBackHandler, goBack, setBackHandler } from './back';
 import {
   insertHr,
   insertMath,
@@ -256,7 +256,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  setBackHandler(null);
+  clearBackHandler(back);
   window.visualViewport?.removeEventListener('resize', onViewport);
   window.visualViewport?.removeEventListener('scroll', onViewport);
   if (timer) {

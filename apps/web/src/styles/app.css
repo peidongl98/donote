@@ -53,6 +53,11 @@ html[data-touch='1'] .page-body {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+  /*
+   * 底部两颗悬浮件（右下「+」、多选时的批量栏）都盖在列表上。
+   * 不留这一条，滚到最后一张卡时它的摘要是看不见的 —— 实测截图就是这个样子。
+   */
+  padding-bottom: 88px;
 }
 
 .row {
