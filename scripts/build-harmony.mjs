@@ -84,7 +84,7 @@ if (!KEEP) {
   try {
     execFileSync('pnpm', ['--filter', '@donote/web', 'build'], {
       cwd: REPO,
-      env: { ...process.env, DONOTE_WEB_BASE: './', DONOTE_WEB_HARMONY: '1' },
+      env: { ...process.env, DONOTE_WEB_BASE: './', DONOTE_WEB_HARMONY: '1', DONOTE_WEB_MOBILE: '1' },
       stdio: 'inherit',
       shell: process.platform === 'win32',
     });
@@ -197,11 +197,31 @@ html = html
  * 它是给被旧版桌面端 SW 污染的机器准备的（见 index.html 顶部注释）。鸿蒙壳根本没有 SW，
  * 而 `navigator.serviceWorker.getRegistrations()` 在 origin 为 null 的 resource:// 下会抛
  * SecurityError —— 每次启动都白跑一次失败调用。首页不需要它，整段删掉。
+ *
+ * ⚠️ 两个正则都必须锁在**单个注释 / 单个 script 标签内**：
+ * 早先写成 `<!--[\s\S]*?serviceWorker[\s\S]*?-->`，第一个 <!-- 是文件头那段 20 行说明，
+ * 而它后面并没有 serviceWorker，于是 [\s\S]*? 一路吃到 SW 脚本里的 serviceWorker，
+ * 再吃到下一个 --> 为止 —— 把中间整段 <head>（charset、viewport、theme-color、图标）
+ * 全删了。没有 viewport 声明，ArkWeb 按 980px 的桌面视口渲染，手机上看就是缩略图。
  */
-html = html.replace(/<!--[\s\S]*?serviceWorker[\s\S]*?-->\s*/g, '');
-html = html.replace(/<script>[\s\S]*?serviceWorker[\s\S]*?<\/script>\s*/g, '');
+html = html.replace(/<!--(?:(?!-->)[\s\S])*?serviceWorker(?:(?!-->)[\s\S])*?-->\s*/g, '');
+html = html.replace(/<script>(?:(?!<\/script>)[\s\S])*?serviceWorker(?:(?!<\/script>)[\s\S])*?<\/script>\s*/g, '');
 
 if (html === before) die('index.html 里没找到可改写的模块脚本', ['确认没被关掉 build.modulePreload']);
+
+/*
+ * 5 视口宽度写死成手机宽度。
+ *
+ * ArkWeb 在这个壳里按 1 CSS px = 1 物理像素渲染（1320×2856 的屏 = 1320px 的视口），
+ * 桌面那套 15px 正文落上去只有 5pt，整页看着像缩略图 —— 手机端「看不清」的直接原因。
+ * 把视口声明成 440px 之后，页面自己按 440 排版，再由系统放大到物理宽度：
+ * 字号、行高、点击区都回到正常手机的尺度，与 DPR 究竟是 1 还是 3 无关。
+ */
+const MOBILE_VIEWPORT = 'width=440, viewport-fit=cover, user-scalable=no';
+const viewportRe = /<meta[^>]*name="viewport"[^>]*>/;
+if (!viewportRe.test(html)) die('index.html 里没有 viewport meta', ['确认 index.html 未被改动']);
+html = html.replace(viewportRe, `<meta name="viewport" content="${MOBILE_VIEWPORT}" />`);
+
 writeFileSync(htmlPath, html);
 
 log(`· rawfile/www ← dist  ${files} 个文件 / ${(bytes / 1e6).toFixed(1)}MB`);

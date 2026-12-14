@@ -1,24 +1,38 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue';
+import { computed, defineAsyncComponent, watch } from 'vue';
 import { RouterView, useRoute } from 'vue-router';
-import AppSidebar from '@/components/AppSidebar.vue';
 import DropOverlay from '@/components/DropOverlay.vue';
 import UpdatePrompt from '@/components/UpdatePrompt.vue';
 import { runTrashAutoClean } from '@/services/trash-auto';
 import { installAutoHideBars, resetBars } from '@/utils/auto-hide-bars';
 import { useUiStore } from '@/stores/ui';
+import { useMobileUi } from '@/router';
+import MobileShell from '@/mobile/MobileShell.vue';
+import '@/mobile/mobile.css';
+
+/*
+ * 桌面侧栏只在桌面端注册。
+ * __MOBILE__ 是编译期常量 → 移动端构建里这个 import 整段被删掉，
+ * 侧栏 1413 行不会进手机包。
+ */
+const AppSidebar = __MOBILE__ ? null : defineAsyncComponent(() => import('@/components/AppSidebar.vue'));
 
 const route = useRoute();
 const ui = useUiStore();
 
+/** 这台设备走哪套壳：手机（含鸿蒙/安卓）用 MobileShell，桌面用侧栏 + 内容列 */
+const mobile = computed(() => useMobileUi());
+
 // 移动端阅读态的顶栏收放（桌面端是空操作，见 utils/auto-hide-bars）
-installAutoHideBars();
+if (!mobile.value) installAutoHideBars();
 
 /** 换页时把顶栏放回来：新页面第一眼要看得见「这是哪儿」和抽屉按钮 */
-watch(() => route.fullPath, () => resetBars());
+watch(() => route.fullPath, () => {
+  if (!mobile.value) resetBars();
+});
 
 /** 登录页没有导航；其余已连接页面都挂侧边栏 */
-const showShell = computed(() => route.meta.requiresAuth === true);
+const showShell = computed(() => route.meta.requiresAuth === true && !mobile.value);
 
 /**
  * 回收站自动清理的**启动检查**：侧栏一出现（也就是连上之后）跑一次。
@@ -36,16 +50,21 @@ watch(
 </script>
 
 <template>
-  <AppSidebar v-if="showShell" />
+  <!-- 手机：Tab + 全屏详情，自成一个导航体系 -->
+  <MobileShell v-if="mobile" />
 
-  <RouterView v-slot="{ Component }">
-    <Transition name="page" mode="out-in">
-      <component :is="Component" />
-    </Transition>
-  </RouterView>
+  <template v-else>
+    <component :is="AppSidebar" v-if="showShell && AppSidebar" />
 
-  <!-- 拖放导入：连上以后整窗都是投放区 -->
-  <DropOverlay v-if="showShell" />
+    <RouterView v-slot="{ Component }">
+      <Transition name="page" mode="out-in">
+        <component :is="Component" />
+      </Transition>
+    </RouterView>
+
+    <!-- 拖放导入：连上以后整窗都是投放区 -->
+    <DropOverlay v-if="showShell" />
+  </template>
 
   <!-- 启动自检：发现新版本就弹一句（连不连服务器都要提，更新的是应用本体） -->
   <UpdatePrompt />

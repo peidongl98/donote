@@ -34,6 +34,15 @@ const isHarmony = !!process.env.DONOTE_WEB_HARMONY;
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
+    /*
+     * 移动端专用构建：只为手机壳（鸿蒙 / Android）打包。
+     *
+     * 置 true 时 router 只注册移动端路由，桌面那套视图（AppSidebar 1413 行、
+     * NoteEditView 1756 行、SettingsView 724 行……）就不会被 import 进 iife 单文件。
+     * 这不是开关，是**编译期常量**：条件必须是字面量，rollup 才能把死分支连同
+     * 里面的动态 import 一起删掉。
+     */
+    __MOBILE__: JSON.stringify(!!process.env.DONOTE_WEB_MOBILE),
   },
   /*
    * 鸿蒙那边是 ArkWeb 从 rawfile 里加载页面，页面 URL 形如 resource://rawfile/www/index.html。

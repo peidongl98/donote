@@ -3,6 +3,12 @@
 /** 构建期注入的版本号，来源是 apps/web/package.json（见 vite.config.ts）。 */
 declare const __APP_VERSION__: string;
 
+/**
+ * 是否为「移动端专用构建」（鸿蒙 / Android 壳）。
+ * 是编译期常量，用来让 rollup 把桌面端视图整段删掉，不要在运行时改它。
+ */
+declare const __MOBILE__: boolean;
+
 declare module '*.vue' {
   import type { DefineComponent } from 'vue';
   const component: DefineComponent<Record<string, unknown>, Record<string, unknown>, unknown>;

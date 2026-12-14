@@ -41,12 +41,18 @@ const props = withDefaults(
     /** 所见即所得 / 源码 */
     mode?: 'wysiwyg' | 'source';
     /**
+     * 顶部格式栏由谁给。
+     * - `full`：编辑器自己带桌面那排按钮（桌面端）
+     * - `none`：不渲染格式栏，命令由外部工具条调用（移动端底部工具条）
+     */
+    chrome?: 'full' | 'none';
+    /**
      * 笔记名 → 笔记 id。`[[…]]` 的着色、补全、以及「目标是否存在」都靠它。
      * 由上层（详情页）拉好传下来，编辑器自己不碰数据层。
      */
     titleIndex?: Record<string, string>;
   }>(),
-  { readonly: false, mode: 'wysiwyg', titleIndex: () => ({}) },
+  { readonly: false, mode: 'wysiwyg', chrome: 'full', titleIndex: () => ({}) },
 );
 
 const emit = defineEmits<{
@@ -266,7 +272,7 @@ defineExpose({
 <template>
   <div class="note-editor" :class="[`is-${mode}`, { 'is-blank': blank }]">
     <EditorToolbar
-      v-if="mode === 'wysiwyg' && !readonly"
+      v-if="mode === 'wysiwyg' && !readonly && chrome === 'full'"
       class="dock"
       :editor="editorRef"
       :state="toolbarState"

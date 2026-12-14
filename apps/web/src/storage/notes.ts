@@ -35,7 +35,6 @@ import {
   uniqueName,
 } from '@/services/attachments';
 import { excerptOf, parseNote, serializeNote, type NoteMeta } from './frontmatter';
-import { cleanExcerpt } from '@/utils/format';
 
 /** 视图层一直用的是这个名字，这里保持导出，避免无谓的改动面 */
 export { StorageError as DavError };
@@ -243,7 +242,7 @@ let treePending: Promise<Tree> | null = null;
  * 搜索框每停 300ms 就重跑一次，每次都把整库正文重新读一遍纯属浪费；mtime 变了说明
  * 这篇改过，重读那一篇即可。invalidateTree()（每次写操作后都会调）会一并清空。
  */
-const bodyTexts = new Map<string, { m: number; text: string }>();
+const bodyTexts = new Map<string, { m: number; plain: string; lower: string }>();
 
 /** 缓存层在后台校验出差异时，由 stores/sync 调这个把遍历结果作废 */
 export function invalidateTree(): void {
@@ -604,9 +603,24 @@ function entryTitles(data: Tree): Array<{ rel: string; title: string }> {
 
 /* ------------------------------ 全文搜索 ------------------------------ */
 
-/** 正文去掉 Markdown 记号、压掉空白、转小写 —— 匹配与片段都基于这一份文本 */
-function normalizedBody(raw: string): string {
-  return cleanExcerpt(raw).toLowerCase();
+/**
+ * 搜索用的正文文本：剥掉 frontmatter、去掉行首的 Markdown 记号与链接语法，压掉空白。
+ *
+ * 与列表摘要用的 `cleanExcerpt` 刻意不同，两处原因：
+ * 1. **frontmatter 必须剥掉**。否则 `title: "…" created: 1796164759885` 这行元数据会
+ *    被当成正文命中，「搜标题里的词」切出来的摘要就成了一行时间戳 —— 看不出这篇讲什么。
+ * 2. **行内连字符要留着**。`cleanExcerpt` 把 `-` 换成空格，`SU-OLEP` 变成 `SU OLEP`，
+ *    于是搜 `SU-OLEP` 搜不到自己的正文。
+ *
+ * 匹配用 `.toLowerCase()` 的副本，切片用这一份，两者长度一致，命中位置可直接对齐。
+ */
+function searchText(raw: string): string {
+  return parseNote(raw, '', 0)
+    .body.replace(/^#{1,6}\s+/gm, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*`_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -614,13 +628,16 @@ function normalizedBody(raw: string): string {
  *
  * 卡片只显示 90 个字（见 NoteCard 的 `slice(0, 90)`），所以总长压到 78 ——
  * 超了就会把命中点裁在外面，用户看到一段和自己搜的词无关的句子。
+ *
+ * `lower` 只用来定位（关键字统一按小写比），`plain` 才是切出来的文字 ——
+ * 在小写副本上直接切会把整段摘要变成小写。
  */
-function snippetAt(text: string, keyword: string): string {
-  const at = text.indexOf(keyword);
+function snippetAt(plain: string, lower: string, keyword: string): string {
+  const at = lower.indexOf(keyword);
   if (at < 0) return '';
   const from = Math.max(0, at - 12);
-  const cut = text.slice(from, from + 76);
-  return `${from > 0 ? '…' : ''}${cut}${from + 76 < text.length ? '…' : ''}`;
+  const cut = plain.slice(from, from + 76);
+  return `${from > 0 ? '…' : ''}${cut}${from + 76 < plain.length ? '…' : ''}`;
 }
 
 /**
@@ -648,18 +665,21 @@ async function searchRows(rows: NoteSummaryDTO[], keyword: string): Promise<Note
     const fetched = await getStorage().cachedBodies(stale);
     const mtimeOf = new Map(rows.map((row) => [relOf.get(row), row.updated_at]));
     for (const [rel, raw] of fetched) {
-      bodyTexts.set(rel, { m: mtimeOf.get(rel) ?? 0, text: normalizedBody(raw) });
+      const plain = searchText(raw);
+      bodyTexts.set(rel, { m: mtimeOf.get(rel) ?? 0, plain, lower: plain.toLowerCase() });
     }
   }
 
   const out: NoteSummaryDTO[] = [];
   for (const row of rows) {
-    const body = bodyTexts.get(relOf.get(row) ?? '')?.text ?? '';
+    const text = bodyTexts.get(relOf.get(row) ?? '');
     const inTitle = row.title.toLowerCase().includes(keyword);
-    const inBody = body.includes(keyword);
+    const inBody = text ? text.lower.includes(keyword) : false;
     const inExcerpt = row.excerpt.toLowerCase().includes(keyword);
     if (!inTitle && !inBody && !inExcerpt) continue;
-    out.push(inBody ? { ...row, excerpt: snippetAt(body, keyword) || row.excerpt } : row);
+    out.push(
+      inBody && text ? { ...row, excerpt: snippetAt(text.plain, text.lower, keyword) || row.excerpt } : row,
+    );
   }
   return out;
 }

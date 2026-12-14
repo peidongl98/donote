@@ -1,0 +1,375 @@
+/* ==========================================================================
+   移动端设计基线
+   —— 只服务手机壳（鸿蒙 / Android）。桌面端不引用这个文件。
+
+   三件事和桌面端不同：
+   1. 尺寸按「拇指」定，不按鼠标。行高 52–72px，点击区不小于 44×44。
+   2. 字号按「手持距离」定。正文 17px，辅助 13px；桌面那套 13/15px 在手机上等于 5pt。
+   3. 导航按「一层一层进」定。底部四个 Tab + 全屏详情，不用侧栏、不用居中弹窗。
+   ========================================================================== */
+
+/*
+ * 令牌放 :root 而不是 .m-app —— 抽屉（MSheet）Teleport 到 body，不在 .m-app 里，
+ * 放 .m-app 上它就继承不到 --m-pad / --safe-bottom，文字会贴着屏幕边缘。
+ */
+:root {
+  --m-pad: 18px;
+  --m-gap: 12px;
+  --m-tap: 48px;
+  --m-bar: 52px;
+  --m-tabbar: 58px;
+  --m-radius: 16px;
+  --m-fs-body: 17px;
+  --m-fs-title: 20px;
+  --m-fs-row: 16.5px;
+  --m-fs-meta: 13px;
+}
+
+.m-app {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg, var(--surface));
+  color: var(--text);
+  /* ArkWeb 里 100vh 含地址栏/手势条，用 dvh 才不会把 Tab 栏顶出屏幕 */
+  height: 100dvh;
+}
+
+/* ------------------------------ 顶栏 ------------------------------ */
+
+.m-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--m-bar) + var(--safe-top, 0px));
+  padding: var(--safe-top, 0px) var(--m-pad) 0;
+  background: color-mix(in srgb, var(--bg, var(--surface)) 86%, transparent);
+  backdrop-filter: blur(18px);
+  border-bottom: 1px solid color-mix(in srgb, var(--surface-border) 60%, transparent);
+}
+
+.m-bar h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-bar .m-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  margin-right: -10px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.m-bar .m-action:active {
+  background: var(--accent-soft);
+}
+
+.m-bar .m-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-left: -12px;
+  border-radius: 12px;
+  color: var(--text);
+}
+
+.m-bar .m-back:active {
+  background: var(--surface);
+}
+
+/* ------------------------------ 内容区 ------------------------------ */
+
+.m-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  padding: 0 0 calc(var(--m-tabbar) + var(--safe-bottom, 0px) + 8px);
+}
+
+.m-body.is-flush {
+  padding-bottom: calc(var(--safe-bottom, 0px) + 8px);
+}
+
+/* ------------------------------ 列表行 ------------------------------ */
+
+.m-row {
+  display: block;
+  /* 长按是「进多选」的手势，不能同时触发系统的选字菜单（复制/翻译/搜索） */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  width: 100%;
+  padding: 14px var(--m-pad);
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--surface-border) 45%, transparent);
+  background: transparent;
+  transition: background var(--dur-fast, 120ms) ease;
+}
+
+.m-row:active {
+  background: var(--surface);
+}
+
+.m-row-title {
+  display: block;
+  font-size: var(--m-fs-row);
+  font-weight: 620;
+  line-height: 1.35;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-row-sub {
+  display: -webkit-box;
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-2);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.m-row-meta {
+  margin-top: 6px;
+  font-size: var(--m-fs-meta);
+  color: var(--text-3, var(--text-2));
+  opacity: 0.75;
+}
+
+/* 多选态：左侧让出一颗勾 */
+.m-row.is-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.m-check {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--text-2) 55%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.m-check.on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.m-check.on::after {
+  content: '';
+  width: 10px;
+  height: 6px;
+  border-left: 2px solid var(--on-accent, #fff);
+  border-bottom: 2px solid var(--on-accent, #fff);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+/* ------------------------------ 底部 Tab ------------------------------ */
+
+.m-tabs {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  height: calc(var(--m-tabbar) + var(--safe-bottom, 0px));
+  padding-bottom: var(--safe-bottom, 0px);
+  background: color-mix(in srgb, var(--bg, var(--surface)) 92%, transparent);
+  backdrop-filter: blur(20px);
+  border-top: 1px solid color-mix(in srgb, var(--surface-border) 55%, transparent);
+}
+
+.m-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.m-tab.on {
+  color: var(--accent);
+}
+
+.m-tab svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* ------------------------------ 悬浮新建 ------------------------------ */
+
+.m-fab {
+  position: absolute;
+  right: var(--m-pad);
+  bottom: calc(var(--m-tabbar) + var(--safe-bottom, 0px) + 18px);
+  z-index: 7;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent, #fff);
+  background: var(--accent);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+}
+
+.m-fab:active {
+  transform: scale(0.94);
+}
+
+/* ------------------------------ 搜索框 ------------------------------ */
+
+.m-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  margin: 12px var(--m-pad);
+  padding: 0 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--surface-border) 70%, transparent);
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.m-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 16px;
+  color: var(--text);
+  background: transparent;
+}
+
+/* ------------------------------ 空态 / 提示 ------------------------------ */
+
+.m-empty {
+  padding: 72px 24px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.m-empty strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 17px;
+  color: var(--text);
+}
+
+/* ------------------------------ 底部抽屉 ------------------------------ */
+
+.m-mask {
+  /* fixed 而不是 absolute：抽屉挂在 body 下，absolute 的包含块是文档而非视口 */
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  background: rgb(0 0 0 / 42%);
+  animation: m-fade 160ms ease;
+}
+
+.m-sheet {
+  width: 100%;
+  /* 选项多的时候（比如「移动到」列出全部文件夹）不能一路顶出屏幕上沿 */
+  max-height: 72dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0 calc(var(--safe-bottom, 0px) + 8px);
+  border-radius: 22px 22px 0 0;
+  background: var(--bg, var(--surface));
+  box-shadow: 0 -8px 32px rgb(0 0 0 / 24%);
+  animation: m-up 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-sheet-grip {
+  width: 38px;
+  height: 4px;
+  margin: 6px auto 10px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-2) 40%, transparent);
+}
+
+.m-sheet h2 {
+  padding: 2px var(--m-pad) 10px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+
+.m-sheet-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 0 var(--m-pad);
+  font-size: 17px;
+  text-align: left;
+  color: var(--text);
+}
+
+.m-sheet-item:active {
+  background: var(--surface);
+}
+
+.m-sheet-item.danger {
+  color: var(--danger, #e5484d);
+}
+
+.m-sheet-cancel {
+  margin-top: 8px;
+  border-top: 8px solid color-mix(in srgb, var(--surface) 70%, transparent);
+  font-weight: 600;
+}
+
+@keyframes m-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes m-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-sheet,
+  .m-mask {
+    animation: none;
+  }
+}
