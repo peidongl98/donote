@@ -267,7 +267,7 @@ function bumpVersions(oldV, newV) {
     { file: 'packages/shared/package.json', kind: 'json-v' },
     { file: 'apps/desktop/src-tauri/tauri.conf.json', kind: 'json-v' },
     { file: 'apps/desktop/src-tauri/Cargo.toml', kind: 'cargo' },
-    { file: 'site/index.html', kind: 'site-exe' },
+    { file: 'site/index.html', kind: 'site-dl' },
   ];
   const changed = [];
   const missed = [];
@@ -281,9 +281,9 @@ function bumpVersions(oldV, newV) {
     let out = src;
     if (t.kind === 'json-v') out = src.replace(`"version": "${oldV}"`, `"version": "${newV}"`);
     if (t.kind === 'cargo') out = src.replace(`\nversion = "${oldV}"`, `\nversion = "${newV}"`);
-    // site-exe 不带后缀匹配：安装包 DoNote-x.y.z-win-x64.exe 与
-    // 绿色版 DoNote-x.y.z-win-x64-portable.zip 都要跟着版本走
-    if (t.kind === 'site-exe') out = src.replaceAll(`DoNote-${oldV}-win-x64`, `DoNote-${newV}-win-x64`);
+    // site-dl 只按 "DoNote-x.y.z-" 这一截匹配：安装包、绿色版、安卓 APK
+    // 三类下载产物都要跟着版本走，按后缀一个个列会漏
+    if (t.kind === 'site-dl') out = src.replaceAll(`DoNote-${oldV}-`, `DoNote-${newV}-`);
     if (out === src) {
       missed.push(`${t.file}（没找到 "${oldV}"）`);
       continue;

@@ -133,6 +133,9 @@
 
   .meta { margin: 11px 0 0; font-size: 12.5px; color: var(--text-2); text-align: center; }
 
+  /* 平台之间一条细线，避免三个按钮排下来像是同一个包的不同版本 */
+  .dl-split { height: 1px; background: var(--border); margin: 22px 0 0; }
+
   .other { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
   .other a {
     flex: 1 1 0; min-width: 150px;
@@ -208,6 +211,19 @@
           <span id="zip-label">绿色版 · 免安装包准备中</span>
         </a>
         <p class="meta" id="zip-meta">解压到任意位置直接用，配置与缓存都留在解压目录里</p>
+
+        <div class="dl-split" aria-hidden="true"></div>
+
+        <a id="apk" class="btn sub is-waiting" href="#" data-href="/downloads/DoNote-0.4.19-android-arm64.apk">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <rect x="7" y="3" width="10" height="18" rx="2.2" fill="none" stroke="currentColor"
+              stroke-width="1.4" />
+            <path d="M10.6 6.2h2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            <circle cx="12" cy="17.6" r="0.9" fill="currentColor" />
+          </svg>
+          <span id="apk-label">Android 版 · 安装包准备中</span>
+        </a>
+        <p class="meta" id="apk-meta">适用于绝大多数安卓手机（arm64），下载后直接安装</p>
       </div>
 
       <div class="other">
@@ -260,7 +276,8 @@
     (function () {
       var items = [
         { id: 'win', label: '下载 Windows 版', meta: '支持 Windows 10 / 11（64 位）' },
-        { id: 'zip', label: '下载绿色版（免安装）', meta: '解压到任意位置直接用，配置与缓存都留在解压目录里' }
+        { id: 'zip', label: '下载绿色版（免安装）', meta: '解压到任意位置直接用，配置与缓存都留在解压目录里' },
+        { id: 'apk', label: '下载 Android 版（APK）', meta: '适用于绝大多数安卓手机（arm64），下载后直接安装' }
       ];
 
       items.forEach(function (item) {
