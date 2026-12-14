@@ -8,9 +8,21 @@
  */
 import { computed } from 'vue';
 import { RouterView, useRoute, useRouter } from 'vue-router';
+import { useUiStore } from '@/stores/ui';
 
 const route = useRoute();
 const router = useRouter();
+const ui = useUiStore();
+
+/**
+ * 原生侧滑在根页面时用这里弹提示（Index.ets 的 onBackPress 会调）。
+ *
+ * 不用系统的 promptAction：这个壳里调用不报错也不显示。
+ * 挂 window 而不是导出一个函数，是因为原生只能 runJavaScript 进来。
+ */
+(window as unknown as { __donoteSay?: (text: string) => void }).__donoteSay = (text: string) => {
+  ui.toast(text, 2000);
+};
 
 /** 详情 / 编辑 / 登录这类页面占满全屏，不显示 Tab */
 const full = computed(() => route.meta.mFull === true);

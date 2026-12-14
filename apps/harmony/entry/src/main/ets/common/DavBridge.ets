@@ -49,10 +49,28 @@ export class DavBridge {
   private insetBottom: number = 0;
   /** 拉起系统分享面板要用的 UIAbility 上下文，由 Index 页面注入 */
   private context: common.UIAbilityContext | null = null;
+  /**
+   * 网页当前是不是停在根级 Tab 页（笔记 / 文件夹 / 搜索 / 我的）。
+   *
+   * 侧滑返回要按这个分流：根级页退到桌面，其余页面交回网页回上一页。
+   * 由网页在 router.afterEach 里同步写进来 —— ArkWeb 的 accessBackward()
+   * 对 hash 路由不总准，不能再拿它当依据。
+   */
+  private atRootPage: boolean = true;
 
   setInsets(top: number, bottom: number): void {
     this.insetTop = top;
     this.insetBottom = bottom;
+  }
+
+  /** 网页每次换页都会调一次（javaScriptProxy 是同步的） */
+  setRootPage(root: boolean): void {
+    this.atRootPage = root;
+    console.info(`[DoNote] setRootPage ${root}`);
+  }
+
+  isRootPage(): boolean {
+    return this.atRootPage;
   }
 
   /** Index.ets 在 aboutToAppear 里把页面上下文交给桥 */

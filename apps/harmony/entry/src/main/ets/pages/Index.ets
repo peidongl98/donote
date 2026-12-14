@@ -24,6 +24,8 @@ struct Index {
   private dav: DavBridge = new DavBridge();
   private insetTop: number = 0;
   private insetBottom: number = 0;
+  /** 上一次「再滑一次退出」提示的时刻，两秒内第二次才真的交给系统 */
+  private lastBackAt: number = 0;
 
   aboutToAppear(): void {
     // 打开调试端口：电脑上 Chrome 访问 chrome://inspect 就能看到这个 WebView，
@@ -72,18 +74,38 @@ struct Index {
   }
 
   /**
-   * 系统返回（含屏幕边缘滑动返回）先交给网页的历史。
+   * 系统返回（物理键与屏幕边缘侧滑）。
    *
-   * 前端在 rawfile 下走 hash 路由，换页只改 hash，Web 组件会给每一页记一条历史。
-   * 不拦这一下，系统拿到返回就直接 finish 掉 Ability —— 表现就是「滑一下回到桌面」。
-   * 已经退无可退（停在首页）时返回 false，交回系统退出，符合手势的预期。
+   * 退到哪一页由网页决定：Index 只判断「现在是不是根级 Tab 页」，其余一律交给
+   * 网页的 mobile/back.ts（侧滑和左上角返回箭头走同一段逻辑，编辑页会先落盘）。
+   * 以前这里靠 accessBackward() 判断，hash 路由在 ArkWeb 里不总是记进导航栈，
+   * 于是滑一下就被当成退无可退，直接退出应用。
+   *
+   * 根级页按鸿蒙规范是退到桌面，但一滑就消失太容易误触，改成两次：
+   * 第一次给提示，两秒内再滑才交回系统退出。
    */
   onBackPress(): boolean {
-    if (this.controller.accessBackward()) {
-      this.controller.backward();
+    if (!this.dav.isRootPage()) {
+      this.controller
+        .runJavaScript('window.__donoteBack && window.__donoteBack()')
+        .catch((err: Error) => {
+          console.warn(`[DoNote] 返回脚本执行失败: ${err.message}`);
+          if (this.controller.accessBackward()) this.controller.backward();
+        });
       return true;
     }
-    return false;
+    const now = Date.now();
+    const gap = now - this.lastBackAt;
+    console.info(`[DoNote] 根页返回 gap=${gap}`);
+    if (gap < 2000) return false;
+    this.lastBackAt = now;
+    // 提示交给网页弹：promptAction 在这个壳里点不出来（不报错，也不显示）
+    this.controller
+      .runJavaScript("window.__donoteSay && window.__donoteSay('再滑一次退出')")
+      .catch((err: Error) => {
+        console.warn(`[DoNote] 退出提示失败: ${err.message}`);
+      });
+    return true;
   }
 
   build() {
@@ -102,7 +124,7 @@ struct Index {
         .javaScriptProxy({
           object: this.dav,
           name: 'DoNoteNative',
-          methodList: ['davRequest', 'deviceType', 'safeInsets', 'shareFile'],
+          methodList: ['davRequest', 'deviceType', 'safeInsets', 'shareFile', 'setRootPage'],
           controller: this.controller,
         })
         // 首帧之后再补一次安全区（见 pushInsets 的注释）

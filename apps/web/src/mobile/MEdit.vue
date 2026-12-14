@@ -16,6 +16,7 @@ import { useUiStore } from '@/stores/ui';
 import { pickImage } from '@/services/pick-image';
 import { uploadAttachment } from '@/services/attachments';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
+import { goBack, setBackHandler } from './back';
 import {
   insertHr,
   insertMath,
@@ -243,17 +244,19 @@ async function createNote(name: string): Promise<void> {
 async function back(): Promise<void> {
   if (timer) clearTimeout(timer);
   await flush();
-  if (window.history.length > 1) router.back();
-  else await router.replace('/m');
+  goBack(router);
 }
 
 onMounted(() => {
   void load();
+  // 侧滑和左上角返回箭头走同一段逻辑：先落盘再退
+  setBackHandler(back);
   window.visualViewport?.addEventListener('resize', onViewport);
   window.visualViewport?.addEventListener('scroll', onViewport);
 });
 
 onBeforeUnmount(() => {
+  setBackHandler(null);
   window.visualViewport?.removeEventListener('resize', onViewport);
   window.visualViewport?.removeEventListener('scroll', onViewport);
   if (timer) {

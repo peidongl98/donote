@@ -3,8 +3,8 @@
  * 笔记列表（移动端）。
  *
  * 一屏一列、两行截断、行高 72px 左右；长按进多选，选中后底部的 Tab 栏让位给操作条。
- * 与桌面 HomeView 的区别：没有侧栏、没有右键菜单、没有占满宽度的搜索框 ——
- * 搜索是独立一个 Tab，列表页只留一条可点的入口。
+ * 与桌面 HomeView 的区别：没有侧栏、没有右键菜单、没有搜索框 ——
+ * 搜索就是底部的那个 Tab，这里不再摆第二个入口。
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -271,19 +271,10 @@ function onPick(key: string): void {
       </template>
       <template v-else>
         <h1>笔记</h1>
-        <button type="button" class="m-action" @click="create">新建</button>
       </template>
     </header>
 
     <div class="m-body" :class="{ 'is-flush': selecting }">
-      <button type="button" class="m-search" @click="router.push('/m/search')">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-          <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7" />
-          <path d="m16 16 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        </svg>
-        <span>搜索标题或正文</span>
-      </button>
-
       <p class="count">{{ total ? `${total} 篇` : '还没有笔记' }}</p>
 
       <div v-if="loading" class="m-empty">正在加载…</div>
@@ -356,7 +347,7 @@ function onPick(key: string): void {
 }
 
 .count {
-  padding: 2px var(--m-pad) 8px;
+  padding: 12px var(--m-pad) 8px;
   font-size: var(--m-fs-meta);
   color: var(--text-2);
 }

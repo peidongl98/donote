@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
 import MarkdownView from '@/components/MarkdownView.vue';
+import { goBack } from './back';
 
 const route = useRoute();
 const router = useRouter();
@@ -38,9 +39,7 @@ async function load(): Promise<void> {
 }
 
 function back(): void {
-  // 从列表点进来时 history 有上一页；直接输 URL 进来则退回列表 Tab
-  if (window.history.length > 1) router.back();
-  else void router.replace('/m');
+  goBack(router);
 }
 
 onMounted(load);

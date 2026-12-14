@@ -10,6 +10,7 @@ import type { NoteSummaryDTO } from '@donote/shared';
 import { notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
 import MSheet, { type SheetItem } from './MSheet.vue';
+import { goBack } from './back';
 
 const router = useRouter();
 const ui = useUiStore();
@@ -67,7 +68,7 @@ onMounted(load);
 <template>
   <div class="m-trash">
     <header class="m-bar">
-      <button type="button" class="m-back" aria-label="返回" @click="router.back()">
+      <button type="button" class="m-back" aria-label="返回" @click="goBack(router)">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none">
           <path
             d="M14.5 5.5 8 12l6.5 6.5"

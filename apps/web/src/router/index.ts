@@ -5,6 +5,7 @@ import {
   type RouteRecordRaw,
 } from 'vue-router';
 import { useWebdavStore } from '@/stores/webdav';
+import { installBackBridge } from '@/mobile/back';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -153,6 +154,21 @@ export const router = createRouter({
   routes,
   scrollBehavior: () => ({ top: 0 }),
 });
+
+/**
+ * 把「现在停在根级 Tab 页没有」告诉鸿蒙壳。
+ *
+ * 根级（笔记/文件夹/搜索/我的）侧滑按系统规范退到桌面；其余页面侧滑一律
+ * 回上一页，由 mobile/back.ts 统一处理，原生不再自己判断历史栈。
+ * DoNoteNative 只在鸿蒙壳里存在，浏览器和 Tauri 下是 undefined。
+ */
+router.afterEach((to) => {
+  const native = (window as unknown as { DoNoteNative?: { setRootPage?: (root: boolean) => void } })
+    .DoNoteNative;
+  native?.setRootPage?.(!!to.meta.mTab);
+});
+
+installBackBridge(router);
 
 router.beforeEach((to) => {
   const webdav = useWebdavStore();
