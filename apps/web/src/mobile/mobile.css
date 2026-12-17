@@ -18,6 +18,7 @@
   --m-tap: 48px;
   --m-bar: 52px;
   --m-tabbar: 58px;
+  --m-batch: 67px;
   --m-radius: 16px;
   --m-fs-body: 17px;
   --m-fs-title: 20px;
@@ -108,6 +109,11 @@
 
 .m-body.is-flush {
   padding-bottom: calc(var(--safe-bottom, 0px) + 8px);
+}
+
+/* 多选操作条浮在 Tab 栏上沿，列表底部要把这条也留出来 */
+.m-body.is-batch {
+  padding-bottom: calc(var(--m-tabbar) + var(--m-batch) + var(--safe-bottom, 0px) + 8px);
 }
 
 /* ------------------------------ 列表行 ------------------------------ */

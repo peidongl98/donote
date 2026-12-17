@@ -1,11 +1,11 @@
 {
-  "version": "0.4.19",
-  "notes": "0.4.19：三端一起重构设备形态（构建期定死手机/桌面，去掉运行期宽度判据与抽屉分支，解决两套布局互相打架）；桌面端补齐鼠标多选（顶栏「选择」、Ctrl/⌘ 点击叠加、Shift 范围选、右键菜单、Esc 或点空白退出）；列表性能与观感整理（视口外卡片不参与布局绘制、编辑器按需预取、入场动画只给首屏前几张、卡片悬停不再位移、列表图标改内联 SVG、篇数并进搜索框）。安卓端修复：白屏（壳里没有创建 WebView）、手势条压住底部 Tab 栏、系统返回键无效、状态栏图标不跟应用主题。",
-  "pub_date": "2026-12-14T06:54:37Z",
+  "version": "0.4.20",
+  "notes": "0.4.20：离线与冲突处理改为自动保留冲突副本（远端版留在原标题，本地版另存为「原标题（冲突副本 日期 时间）」），修好冲突检测失效、断网编辑后状态不刷新、离线恢复后不会自动续传三个问题；离线时每 60 秒自动探测网络，恢复后自动同步。桌面端侧栏补齐纯鼠标多选入口（顶部「多选笔记」按钮、笔记行菜单与右键「选择」、树空白处右键「多选笔记」、悬停勾选框、Shift 连选），文件夹页补「选择」入口。移动端修复文件夹页与搜索页最后几条笔记被底部 Tab 栏压住、多选时最后一行被操作条遮挡。编辑器修复重开笔记后部分 [[…]] 链接偶发一直标红的问题。下载页新增 Android 安装包入口。",
+  "pub_date": "2026-12-17T15:21:25Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGlmODdHTDRaaXpZdWd2alhpaE0rZGlvRERyb01ZTDRyUUZSMEE5SWo0ZUZXU2tzeU9RN2VIYnk5SzRscWRRcmNVVElJR2NKVE1tUG9JNkJLL1krUFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjMxMjc2CWZpbGU6RG9Ob3RlXzAuNC4xOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjE5CmtGem5aeVNoQXg4R1k0TXc4Mng3TGVtUFBNMXlIK1l5VlhKSUNIRFJCY1I4dWh6MHpRWkxIOFVOVGhBMHhZQkNYZDhLVDRNVlJHbTVRdmF0UlM4REN3PT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.19-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHV2cDNmSW84WkJoK2RoV3RkYk8wUXJyZG9DYmhFL3ZLbFdZUzRPTG0xRzF6SE83Y1NubzAwQk5CL1U4c0pwWGYzS2U1aFcxT0dxaHRaTC9veFlJakFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTIwODg1CWZpbGU6RG9Ob3RlXzAuNC4yMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIwCnFCMDBia2Y1YlBkY2lsekZ5QUd1ZEpDcjFENE5oMzRacTFGYUIrU29lWDc4ak1wdFVESUtDVitUODdrdDQ3U3JIeG1JTEp0UDVHSUVraFVqMzJFdUNRPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.20-win-x64.exe"
     }
   }
 }

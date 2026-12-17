@@ -372,7 +372,7 @@ function check(name, ok, detail = '') {
   await shoot(dp, 'd9-sidebar-wide');
 
   await dragTo(60);
-  check('拖到 60 被夹回下限 200', Math.abs((await railBox()) - 200) <= 2, `${await railBox()}px`);
+  check('拖到 60 被夹回下限 224', Math.abs((await railBox()) - 224) <= 2, `${await railBox()}px`);
 
   await dragTo(1000);
   check('拖到 1000 被夹回上限 520', Math.abs((await railBox()) - 520) <= 2, `${await railBox()}px`);

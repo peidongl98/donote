@@ -293,7 +293,7 @@ function onPick(key: string): void {
       </template>
     </header>
 
-    <div class="m-body" :class="{ 'is-flush': selecting }">
+    <div class="m-body" :class="{ 'is-batch': selecting }">
       <p class="count">{{ total ? `${total} 篇` : '还没有笔记' }}</p>
 
       <div v-if="loading" class="m-empty">正在加载…</div>

@@ -155,6 +155,11 @@ async function boot(): Promise<void> {
   });
   await instance.create();
   editorRef.value = instance;
+  /*
+   * 首屏 titleIndex 可能比编辑器晚到：watcher 触发时 instance.create() 还没返回，
+   * editorRef 仍是 null，那次刷新就丢了。create 完成后补刷一次，链接颜色才不会停在「缺失」。
+   */
+  refreshWikilinks(instance);
   await instance.action((ctx) => refresh(ctx));
 }
 

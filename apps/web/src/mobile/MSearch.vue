@@ -65,7 +65,7 @@ onBeforeUnmount(() => {
       <button v-if="keyword" type="button" class="clear" @click="keyword = ''">×</button>
     </div>
 
-    <div class="m-body is-flush">
+    <div class="m-body">
       <div v-if="!keyword.trim()" class="m-empty">
         <strong>搜点什么</strong>
         支持标题、正文、标签名。

@@ -94,34 +94,75 @@ function toggle(id: string): void {
 
 const sel = useSelectionStore();
 
-/** 侧栏里可选中的只有笔记行；文件夹不参与（导出的是笔记正文） */
-const selectableNoteIds = computed(() => notes.value.map((n) => n.id));
+/**
+ * 侧栏里可选中的只有**当前看得见的**笔记行：折叠着的目录里的笔记不参与，
+ * 否则「全选」会把屏幕上根本看不见的笔记一起删掉。文件夹不参与（导出的是笔记正文）。
+ */
+const visibleNoteIds = computed(() =>
+  rows.value.flatMap((r) => (r.kind === 'note' ? [r.note.id] : [])),
+);
 const sidebarLabelOf = (id: string): string =>
   notes.value.find((n) => n.id === id)?.title ?? id;
 const sidebarSelectedIds = computed(() => sel.ids.filter((id) => sel.has(id)));
 
 /**
- * 侧栏多选：桌面 Ctrl/Cmd + 点笔记切换选中；进入多选后普通点也切换（不跳转）。
- * 用独立的 SelectionSource='sidebar'，与列表视图的批量栏互斥，不会同时冒出两个。
+ * 进入侧栏多选。seed 给了就勾上这一条；没给（顶部「多选」按钮、空白区菜单进来）
+ * 默认勾上第一篇看得见的笔记 —— 否则批量栏显示「已选 0 项」，所有动作都按不动。
  */
-function onNoteActivate(row: SidebarRow, event: MouseEvent): void {
-  if (row.kind !== 'note') return;
-  if (!sel.selecting || sel.source !== 'sidebar') {
-    if (!(event.ctrlKey || event.metaKey)) return; // 普通点照常打开笔记
-    sel.enterSelecting('notes', 'sidebar');
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  sel.toggle(row.note.id);
+function startSelect(seed: NoteSummaryDTO | null = null): void {
+  closeMenu();
+  if (!(sel.selecting && sel.source === 'sidebar')) sel.enterSelecting('notes', 'sidebar');
+  const targetId = seed ? seed.id : (visibleNoteIds.value[0] ?? null);
+  if (targetId && !sel.has(targetId)) sel.toggle(targetId);
 }
 
-/** 点文件夹行展开/折叠；点笔记行的空白区在多选态下也切换选中 */
+/**
+ * 侧栏顶部的「多选」按钮由 AppSidebar 发起（它不知道树里哪一篇看得见），
+ * 进入后这里补勾第一条 —— 同步路径里已经勾过（startSelect / Ctrl+点）的不会重复。
+ */
+watch(
+  () => sel.selecting && sel.source === 'sidebar',
+  (on) => {
+    if (!on || sel.count) return;
+    const first = visibleNoteIds.value[0];
+    if (first) sel.toggle(first);
+  },
+);
+
+/**
+ * 侧栏多选：Ctrl/⌘ + 点笔记进入并切换；多选态下普通点切换、Shift+点整段选中。
+ *
+ * 🔴 必须在**捕获阶段**拦：`RouterLink` 自己的 `onClick` 挂在 `<a>` 上、在目标阶段跑，
+ * 冒泡里再 `preventDefault` 拦不住 —— 多选态下点一行会一边选中一边跳进那篇笔记。
+ * 与 NoteCard 同一套写法。
+ */
+function onRowClickCapture(row: SidebarRow, event: MouseEvent): void {
+  if (row.kind !== 'note') return;
+  // 行右侧的选择 / ⋯ 是按钮，走它们自己的回调
+  if ((event.target as HTMLElement | null)?.closest('button')) return;
+  const inSelect = sel.selecting && sel.source === 'sidebar';
+  const mod = event.ctrlKey || event.metaKey;
+  if (!inSelect && !mod) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!inSelect) sel.enterSelecting('notes', 'sidebar');
+  if (event.shiftKey) sel.selectRange(visibleNoteIds.value, row.note.id);
+  else sel.toggle(row.note.id);
+}
+
+/** 行内悬停勾选框：鼠标进多选的入口（与列表卡片一致） */
+function pickNote(note: NoteSummaryDTO): void {
+  startSelect(note);
+}
+
+/** 右键菜单里的「选择」：关菜单 + 从这一条开始多选 */
+function selectFromMenu(note: NoteSummaryDTO): void {
+  startSelect(note);
+}
+
+/** 点文件夹行展开/折叠 */
 function onRowClick(row: SidebarRow): void {
-  if (row.kind === 'folder') {
-    toggle(row.folder.id);
-  } else if (sel.selecting && sel.source === 'sidebar') {
-    sel.toggle(row.note.id);
-  }
+  if (row.kind === 'folder') toggle(row.folder.id);
 }
 
 async function load(): Promise<void> {
@@ -174,8 +215,8 @@ watch(() => props.reloadToken, refresh);
 type MenuKind = 'folder' | 'note' | 'blank';
 
 const MENU_W = 208;
-/** 贴边翻转用的高度估值：菜单项最多的一项（文件夹行，页面时 9 项） */
-const MENU_H = 380;
+/** 贴边翻转用的高度估值：菜单项最多的一项（文件夹行 / 笔记行都是 10 项，10×34 + 标题 + 内边距） */
+const MENU_H = 420;
 
 const menu = ref<{
   kind: MenuKind;
@@ -665,6 +706,8 @@ function onRowPointerDown(row: SidebarRow, event: PointerEvent): void {
   if (event.button !== 0 || busy.value || dragging.value) return;
   // 行右侧的「＋ / ⋯」是按钮，按它们不该起拖
   if ((event.target as HTMLElement).closest('button')) return;
+  // 侧栏多选态下拖动没有意义（拖的只是这一条），而且按下即选，别误触发移动
+  if (sel.selecting && sel.source === 'sidebar') return;
   clearPress();
   press = { row, x: event.clientX, y: event.clientY, timer: null };
   if (event.pointerType !== 'mouse') {
@@ -777,6 +820,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
       :data-drop-kind="row.kind"
       :data-drop-label="labelOf(row)"
       draggable="false"
+      @click.capture="onRowClickCapture(row, $event)"
       @click="onRowClick(row)"
       @pointerdown="onRowPointerDown(row, $event)"
       @contextmenu.prevent="onRowMenu(row, $event)"
@@ -859,7 +903,6 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
           class="tree-link"
           draggable="false"
           :to="`/notes/${row.note.id}`"
-          @click.stop="onNoteActivate(row, $event)"
         >
           <span v-if="sel.selecting && sel.source === 'sidebar'" class="sel-box" :class="{ on: sel.has(row.note.id) }">
             <span v-if="sel.has(row.note.id)">✓</span>
@@ -868,8 +911,38 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
         </RouterLink>
         <span class="tree-fill" />
 
-        <!-- 触屏没有右键：笔记行同样给一个 ⋯ 入口，走同一张动作表 -->
+        <!-- 触屏没有右键：笔记行同样给一个 ⋯ 入口，走同一张动作表；
+             鼠标划过还露出一个勾选框，点它直接进侧栏多选（与列表卡片一致） -->
         <span class="tree-actions">
+          <button
+            v-if="!(sel.selecting && sel.source === 'sidebar')"
+            class="act pick"
+            type="button"
+            aria-label="多选笔记"
+            title="多选"
+            @click.stop="pickNote(row.note)"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <rect
+                x="4.5"
+                y="4.5"
+                width="15"
+                height="15"
+                rx="3"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+              />
+              <path
+                d="m8.5 12.2 2.5 2.5 4.6-5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
           <button
             class="act"
             type="button"
@@ -967,6 +1040,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
 
         <template v-else-if="menu.kind === 'note'">
           <button type="button" class="menu-item" @click="openNote(menu.note!)">打开</button>
+          <button type="button" class="menu-item" @click="selectFromMenu(menu.note!)">选择</button>
           <button
             type="button"
             class="menu-item"
@@ -1018,6 +1092,14 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             新建文件夹
           </button>
           <button type="button" class="menu-item" @click="openImport(null)">导入…</button>
+          <button
+            type="button"
+            class="menu-item"
+            :disabled="!visibleNoteIds.length"
+            @click="startSelect(null)"
+          >
+            多选笔记
+          </button>
           <button v-if="isDesktop" type="button" class="menu-item" @click="openCacheDir">
             打开缓存目录
           </button>
@@ -1110,7 +1192,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
     source="sidebar"
     context="notes"
     :ids="sidebarSelectedIds"
-    :all-ids="selectableNoteIds"
+    :all-ids="visibleNoteIds"
     :label-of="sidebarLabelOf"
     @done="load"
   />
@@ -1340,7 +1422,7 @@ button.twist:hover {
   position: fixed;
   z-index: 21;
   width: 208px;
-  max-height: 336px;
+  max-height: 420px;
   overflow-y: auto;
   padding: var(--sp-1);
   border-radius: var(--r-md);

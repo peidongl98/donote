@@ -10,6 +10,7 @@ import { useLongPress } from '@/utils/long-press';
 import AppHeader from '@/components/AppHeader.vue';
 import AppDialog from '@/components/AppDialog.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
+import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
 const folders = ref<FolderDTO[]>([]);
@@ -92,6 +93,20 @@ function startPress(id: string, event: PointerEvent): void {
 function enterSelect(id: string): void {
   if (!sel.selecting) sel.enterSelecting('folders');
   if (id) sel.toggle(id);
+}
+
+/** 顶栏「选择」：进入多选并选中第一个（不选的话批量栏所有按钮都是灰的） */
+function startSelect(): void {
+  if (sel.selecting) return;
+  sel.enterSelecting('folders');
+  const first = rows.value[0];
+  if (first) sel.toggle(first.folder.id);
+}
+
+/** 行内菜单里的「选择」：关菜单 + 从这一条开始多选 */
+function selectFromSheet(folder: FolderDTO): void {
+  sheetTarget.value = null;
+  enterSelect(folder.id);
 }
 
 function onPick(folder: FolderDTO): void {
@@ -239,7 +254,16 @@ watch(() => sync.dataVersion, load);
 
 <template>
   <div class="page">
-    <AppHeader :crumbs="[{ label: '文件夹' }]" />
+    <AppHeader :crumbs="[{ label: '文件夹' }]">
+      <template #actions>
+        <SelectToggle
+          v-if="!loading && rows.length"
+          :selecting="sel.selecting"
+          @start="startSelect"
+          @exit="sel.exitSelecting()"
+        />
+      </template>
+    </AppHeader>
 
     <div class="page-body">
       <button class="btn-major full" type="button" @click="openCreate(null)">新建文件夹</button>
@@ -350,6 +374,7 @@ watch(() => sync.dataVersion, load);
         <div v-if="sheetTarget" class="sheet-mask" @click.self="sheetTarget = null">
           <div class="sheet glass">
             <p class="sheet-title">{{ sheetTarget.name }}</p>
+            <button type="button" class="sheet-item" @click="selectFromSheet(sheetTarget)">选择</button>
             <button type="button" class="sheet-item" @click="openCreate(sheetTarget.id)">新建子文件夹</button>
             <button type="button" class="sheet-item" @click="openRename(sheetTarget)">重命名</button>
             <button type="button" class="sheet-item" @click="openMove(sheetTarget)">移动到…</button>

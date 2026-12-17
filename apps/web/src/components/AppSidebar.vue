@@ -13,13 +13,25 @@ import { useWebdavStore } from '@/stores/webdav';
 import { useLayoutStore } from '@/stores/layout';
 import { LOGO_SRC } from '@/utils/logo';
 import { useUiStore } from '@/stores/ui';
+import { useSelectionStore } from '@/stores/selection';
 import SidebarTree from '@/components/SidebarTree.vue';
 import ImportButton from '@/components/ImportButton.vue';
 
 const layout = useLayoutStore();
 const ui = useUiStore();
+const sel = useSelectionStore();
 const route = useRoute();
 const router = useRouter();
+
+/**
+ * 侧栏多选的可见入口：跟「新建笔记 / 导入」同一行，鼠标不用记 Ctrl 点。
+ * 只负责进/出多选态；默认勾哪一条由 SidebarTree 按当前看得见的行补。
+ */
+const sidebarSelecting = computed(() => sel.selecting && sel.source === 'sidebar');
+function toggleSelect(): void {
+  if (sidebarSelecting.value) sel.exitSelecting();
+  else sel.enterSelecting('notes', 'sidebar');
+}
 
 const creating = ref(false);
 /** 导入完递增一次，让树重取目录（导入走 notesApi.create，不经过 sync.dataVersion） */
@@ -236,6 +248,36 @@ function onResizeKey(e: KeyboardEvent): void {
         新建笔记
       </button>
       <ImportButton compact label="导入" @done="onImported" />
+      <button
+        class="pick-toggle"
+        :class="{ 'is-active': sidebarSelecting }"
+        type="button"
+        :aria-pressed="sidebarSelecting"
+        :aria-label="sidebarSelecting ? '退出多选' : '多选笔记'"
+        :title="sidebarSelecting ? '退出多选' : '多选笔记'"
+        @click="toggleSelect"
+      >
+        <svg v-if="!sidebarSelecting" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+          <rect x="4.5" y="4.5" width="15" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path
+            d="m8.5 12.2 2.5 2.5 4.6-5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+          <path
+            d="M6 6l12 12M18 6 6 18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.9"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
     </div>
 
     <nav class="nav">
@@ -496,6 +538,34 @@ html[data-resizing] .rail-resizer::after {
   align-items: stretch;
   gap: 6px;
   flex: none;
+}
+
+/* 侧栏多选开关：与「导入」同一形制（38px 方块），进入多选后换成 × 并亮起强调色 */
+.pick-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  transition:
+    background-color var(--dur-fast) var(--ease-smooth),
+    border-color var(--dur-fast) var(--ease-smooth),
+    color var(--dur-fast) var(--ease-smooth);
+}
+
+.pick-toggle:hover {
+  border-color: var(--accent-ring);
+}
+
+.pick-toggle.is-active {
+  color: var(--accent);
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
 }
 
 .new {

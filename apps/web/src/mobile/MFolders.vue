@@ -76,7 +76,7 @@ onMounted(loadFolders);
       <h1>{{ openedId ? openedName : '文件夹' }}</h1>
     </header>
 
-    <div class="m-body is-flush">
+    <div class="m-body">
       <div v-if="loading" class="m-empty">正在读取…</div>
 
       <!-- 根目录：文件夹清单 -->

@@ -689,6 +689,12 @@ let remoteCheck: ReturnType<typeof setTimeout> | null = null;
 watch(
   () => sync.dataVersion,
   () => {
+    /*
+     * 后台校验对出差异后会刷新目录索引；`[[…]]` 的颜色取决于 titleIndex，
+     * 首屏那次可能读到的还是对账前的旧索引（刚改名 / 别处新建的笔记不在里面），
+     * 不跟着重取一次，链接会一直标红（或该红的没红）直到重新进页面。
+     */
+    void loadTitleIndex();
     if (remoteCheck) clearTimeout(remoteCheck);
     remoteCheck = setTimeout(async () => {
       remoteCheck = null;

@@ -8,11 +8,11 @@ const WIDTH_KEY = 'donote.sidebar-w';
  * 侧边栏宽度的默认值与可调范围。
  *
  * 上限 520 是「再宽就该用文件夹页了」的经验值：窗口拉到最小（880px）时拖到顶，
- * 内容列还剩 360px，读得下去；下限 200 是搜索框 + 「新建笔记 / 导入」两个按钮
+ * 内容列还剩 360px，读得下去；下限 224 是搜索框 + 「新建笔记 / 导入 / 多选」三个按钮
  * 并排还能看全的宽度。夹取只写在这里，CSS 那边不重复一遍。
  */
 const WIDTH_DEFAULT = 260;
-const WIDTH_MIN = 200;
+const WIDTH_MIN = 224;
 const WIDTH_MAX = 520;
 
 function clampWidth(px: number): number {
