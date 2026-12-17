@@ -30,8 +30,19 @@ const props = withDefaults(
 const emit = defineEmits<{ action: [key: string] }>();
 
 const ACTION_W = 82;
+const root = ref<HTMLElement | null>(null);
 const width = computed(() => props.actions.length * ACTION_W);
 const open = computed(() => activeSwipeId.value === props.id);
+
+/**
+ * 划到底才算删除的阈值：既超过操作区宽度，也至少要划过整行 60%。
+ * 真机实测：只按「操作区 + 40px」时，在 440px 宽的屏幕上划 170px 就会触发删除（太容易误删），
+ * 与 iOS 邮件那种「几乎整行划过去」的手感差太多。
+ */
+function fullThreshold(): number {
+  const rowW = root.value?.clientWidth ?? 390;
+  return Math.max(width.value + 48, rowW * 0.6);
+}
 
 const dragX = ref<number | null>(null);
 let pid = -1;
@@ -74,7 +85,7 @@ function onMove(e: PointerEvent): void {
   if (axis !== 'x') return;
   let next = startOffset + dx;
   if (next > 0) next = 0;
-  const limit = width.value + 48;
+  const limit = Math.max(width.value + 48, (root.value?.clientWidth ?? 390) * 0.75);
   if (next < -limit) next = -limit;
   dragX.value = next;
 }
@@ -86,7 +97,7 @@ function onUp(e: PointerEvent): void {
     const x = dragX.value ?? 0;
     dragX.value = null;
     swallowUntil = performance.now() + 400;
-    if (props.fullSwipe && x <= -(width.value + 40)) {
+    if (props.fullSwipe && x <= -fullThreshold()) {
       const target = props.actions.find((a) => a.danger) ?? props.actions[props.actions.length - 1];
       activeSwipeId.value = null;
       if (target) emit('action', target.key);
@@ -127,7 +138,7 @@ const offset = computed(() => dragX.value ?? (open.value ? -width.value : 0));
 </script>
 
 <template>
-  <div class="m-swipe" :class="{ 'is-open': open }" :style="{ '--swipe-w': width + 'px' }">
+  <div ref="root" class="m-swipe" :class="{ 'is-open': open }" :style="{ '--swipe-w': width + 'px' }">
     <div class="m-swipe-actions">
       <button
         v-for="a in actions"

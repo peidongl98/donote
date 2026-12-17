@@ -1,11 +1,11 @@
 {
-  "version": "0.4.21",
-  "notes": "移动端补齐手势与操作菜单：点按打开，长按任意笔记或文件夹弹出底部操作菜单（重命名、移动到文件夹、导出为文件、多选、删除），左滑露出尾部操作（笔记左滑删除、划到底直接移入回收站；文件夹左滑重命名或删除，删除前二次确认）。笔记列表与文件夹页顶栏新增「选择」，支持全选、批量移动、删除和导出；文件夹页可以直接新建文件夹、在文件夹里新建笔记或子文件夹，长按菜单还能重命名、移动、删除文件夹，从笔记返回时记住刚才所在的文件夹。搜索页与回收站接入长按菜单和左滑：搜索可长按删除，回收站同时列出删除的文件夹，左滑可恢复或删除，并支持彻底删除前的二次确认。",
-  "pub_date": "2026-12-17T16:14:43Z",
+  "version": "0.4.22",
+  "notes": "移动端补齐手势与操作菜单：点按打开，长按任意笔记或文件夹弹出底部操作菜单（重命名、移动到文件夹、导出为文件、多选、删除），左滑露出尾部操作（笔记左滑出现「删除」，继续滑过约六成行宽才直接移入回收站，避免小幅滑动误删；文件夹左滑露出重命名与删除，删除前二次确认）。笔记列表与文件夹页顶栏新增「选择」，支持全选、批量移动、删除和导出；文件夹页可以直接新建文件夹、在文件夹里新建笔记或子文件夹，长按菜单还能重命名、移动、删除文件夹，从笔记返回时记住刚才所在的文件夹。搜索页与回收站接入长按菜单和左滑：搜索可长按删除，回收站同时列出删除的文件夹，左滑可恢复或删除，并支持彻底删除前的二次确认。",
+  "pub_date": "2026-12-17T16:31:11Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NG5IdkI5VU9abXU0aTQ5b2ZkRVN2NFU3U0oyeU51OVZjUFpGcGVCOCtzaXhZSGVDNitMUlFWdHFOZWJzVUxVVXU0UWZGa1psdW10azFaejR3UHRFL0F3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTI0MDgzCWZpbGU6RG9Ob3RlXzAuNC4yMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIxCll1SHFBem12WXJvOUFLWmhUKzZJaGlCRWFoOXFWdWpMMGdPSGkrMFFrWHlCeUxUbHNMekhGeGNvSnJ2NHN6bmF1SU5OK3l4WHhxUjNNb2ZkWGFtU0JBPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.21-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHNwblZoMy9mZ0ViQ0FkZk9WdEczT25UQVUvcE11bWp0eUt5c3NFWE5FSFZKSEk3QW1lM0dUV2l2K1hMdm9qQkxqcTdrMkxRNStXdXYrUFg2QkJDdmd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTI1MDcxCWZpbGU6RG9Ob3RlXzAuNC4yMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIyCk8vZWNGcGZ5WWoyRTRudDVFdVpnWk5ET1R2N29TVmx3Yi93NFN5NDhmbVlHQjMzNElSVWZNdGw0NnlFN1doN1RVbnc2UE5QNzZSYVB6bTFDYlZvcUFBPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.22-win-x64.exe"
     }
   }
 }
