@@ -373,6 +373,101 @@
   }
 }
 
+.m-bar .m-title-center {
+  flex: 1 1 auto;
+  text-align: center;
+  font-size: 17px;
+}
+
+.m-bar-gap {
+  flex: 0 0 44px;
+  width: 44px;
+}
+
+/* ------------------------------ 左滑操作 ------------------------------ */
+
+/*
+ * 行内容压在上面并整行不透明，操作按钮垫在下面右侧；
+ * touch-action: pan-y 把横向拖动交给 JS、竖向留给列表滚动。
+ */
+.m-swipe {
+  position: relative;
+  overflow: hidden;
+}
+
+.m-swipe-actions {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 0;
+  display: flex;
+  width: var(--swipe-w, 82px);
+}
+
+.m-swipe-act {
+  flex: 1 1 0;
+  height: 100%;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--on-accent, #fff);
+  background: var(--accent);
+}
+
+.m-swipe-act.danger {
+  background: var(--danger, #e5484d);
+}
+
+.m-swipe-act:disabled {
+  opacity: 0.5;
+}
+
+.m-swipe-content {
+  position: relative;
+  z-index: 1;
+  background: var(--bg, var(--surface));
+  touch-action: pan-y;
+  will-change: transform;
+}
+
+/* ------------------------------ 输入抽屉 ------------------------------ */
+
+.m-input-form {
+  display: flex;
+  gap: 10px;
+  padding: 4px var(--m-pad) 16px;
+}
+
+.m-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  color: var(--text);
+  font-size: 16px;
+}
+
+.m-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.m-input-ok {
+  flex: 0 0 auto;
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--on-accent, #fff);
+  background: var(--accent);
+}
+
+.m-input-ok:disabled {
+  opacity: 0.45;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m-sheet,
   .m-mask {

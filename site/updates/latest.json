@@ -1,11 +1,11 @@
 {
-  "version": "0.4.20",
-  "notes": "0.4.20：离线与冲突处理改为自动保留冲突副本（远端版留在原标题，本地版另存为「原标题（冲突副本 日期 时间）」），修好冲突检测失效、断网编辑后状态不刷新、离线恢复后不会自动续传三个问题；离线时每 60 秒自动探测网络，恢复后自动同步。桌面端侧栏补齐纯鼠标多选入口（顶部「多选笔记」按钮、笔记行菜单与右键「选择」、树空白处右键「多选笔记」、悬停勾选框、Shift 连选），文件夹页补「选择」入口。移动端修复文件夹页与搜索页最后几条笔记被底部 Tab 栏压住、多选时最后一行被操作条遮挡。编辑器修复重开笔记后部分 [[…]] 链接偶发一直标红的问题。下载页新增 Android 安装包入口。",
-  "pub_date": "2026-12-17T15:21:25Z",
+  "version": "0.4.21",
+  "notes": "移动端补齐手势与操作菜单：点按打开，长按任意笔记或文件夹弹出底部操作菜单（重命名、移动到文件夹、导出为文件、多选、删除），左滑露出尾部操作（笔记左滑删除、划到底直接移入回收站；文件夹左滑重命名或删除，删除前二次确认）。笔记列表与文件夹页顶栏新增「选择」，支持全选、批量移动、删除和导出；文件夹页可以直接新建文件夹、在文件夹里新建笔记或子文件夹，长按菜单还能重命名、移动、删除文件夹，从笔记返回时记住刚才所在的文件夹。搜索页与回收站接入长按菜单和左滑：搜索可长按删除，回收站同时列出删除的文件夹，左滑可恢复或删除，并支持彻底删除前的二次确认。",
+  "pub_date": "2026-12-17T16:14:43Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHV2cDNmSW84WkJoK2RoV3RkYk8wUXJyZG9DYmhFL3ZLbFdZUzRPTG0xRzF6SE83Y1NubzAwQk5CL1U4c0pwWGYzS2U1aFcxT0dxaHRaTC9veFlJakFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTIwODg1CWZpbGU6RG9Ob3RlXzAuNC4yMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIwCnFCMDBia2Y1YlBkY2lsekZ5QUd1ZEpDcjFENE5oMzRacTFGYUIrU29lWDc4ak1wdFVESUtDVitUODdrdDQ3U3JIeG1JTEp0UDVHSUVraFVqMzJFdUNRPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.20-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NG5IdkI5VU9abXU0aTQ5b2ZkRVN2NFU3U0oyeU51OVZjUFpGcGVCOCtzaXhZSGVDNitMUlFWdHFOZWJzVUxVVXU0UWZGa1psdW10azFaejR3UHRFL0F3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTI0MDgzCWZpbGU6RG9Ob3RlXzAuNC4yMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIxCll1SHFBem12WXJvOUFLWmhUKzZJaGlCRWFoOXFWdWpMMGdPSGkrMFFrWHlCeUxUbHNMekhGeGNvSnJ2NHN6bmF1SU5OK3l4WHhxUjNNb2ZkWGFtU0JBPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.21-win-x64.exe"
     }
   }
 }

@@ -2,7 +2,7 @@
 /**
  * 笔记列表（移动端）。
  *
- * 一屏一列、两行截断、行高 72px 左右；长按进多选，选中后底部的 Tab 栏让位给操作条。
+ * 一屏一列、两行截断；点按打开、长按弹操作菜单、左滑露出删除、顶栏「选择」进多选。
  * 与桌面 HomeView 的区别：没有侧栏、没有右键菜单、没有搜索框 ——
  * 搜索就是底部的那个 Tab，这里不再摆第二个入口。
  */
@@ -10,12 +10,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
 import { clearBackHandler, setBackHandler } from './back';
-import { foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
+import { DavError, foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
 import MSheet, { type SheetItem } from './MSheet.vue';
+import MNoteRow from './MNoteRow.vue';
+import MNoteActions from './MNoteActions.vue';
 
 const router = useRouter();
 const ui = useUiStore();
@@ -31,57 +33,30 @@ const folderNames = ref<Record<string, string>>({});
 
 const selecting = ref(false);
 const picked = ref<Set<string>>(new Set());
+/** 长按某一条开出来的操作菜单 */
+const menuNote = ref<NoteSummaryDTO | null>(null);
 
 const pickedIds = computed(() => notes.value.map((n) => n.id).filter((id) => picked.value.has(id)));
 const pickedCount = computed(() => pickedIds.value.length);
 
-/**
- * 摘要里带着正文开头的 Markdown 记号（# 标题、> 引用、- 列表），
- * 直接显示会变成「# SU-OLEP 维护说明 > 本文件是台账」，手机上像乱码。
- * 这里只做展示层清理，不动数据。
- */
-function clean(text: string): string {
-  return text
-    .replace(/^[\s>#*\-+`]+/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/*
- * 长按自己实现，不用 utils/long-press：
- * 那个工具会把「指针落在 <button> 里」的按下直接忽略（桌面端卡片内有勾选框，
- * 要防误触），而移动端整行就是一个 button，套上去永远进不了多选。
- */
-let pressTimer: ReturnType<typeof setTimeout> | null = null;
-let suppressClick = false;
-
-function startPress(id: string): void {
-  if (selecting.value) return;
-  if (pressTimer) clearTimeout(pressTimer);
-  pressTimer = setTimeout(() => {
-    pressTimer = null;
-    suppressClick = true;
-    enterSelect(id);
-  }, 480);
-}
-
-function stopPress(): void {
-  if (pressTimer) {
-    clearTimeout(pressTimer);
-    pressTimer = null;
-  }
-}
-
-function enterSelect(id: string): void {
+function startSelect(): void {
+  menuNote.value = null;
   selecting.value = true;
-  if (id) picked.value = new Set([...picked.value, id]);
+  picked.value = new Set();
   if ('vibrate' in navigator) navigator.vibrate?.(8);
 }
 
-function toggle(id: string): void {
+function enterSelect(id: string): void {
+  menuNote.value = null;
+  selecting.value = true;
+  picked.value = new Set([...picked.value, id]);
+  if ('vibrate' in navigator) navigator.vibrate?.(8);
+}
+
+function toggle(note: NoteSummaryDTO): void {
   const next = new Set(picked.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
+  if (next.has(note.id)) next.delete(note.id);
+  else next.add(note.id);
   picked.value = next;
   if (!next.size) selecting.value = false;
 }
@@ -91,14 +66,12 @@ function exitSelect(): void {
   picked.value = new Set();
 }
 
-function onRow(id: string): void {
-  // 长按刚触发过：这次 click 是系统补发的，吞掉，否则会立刻又取消选中
-  if (suppressClick) {
-    suppressClick = false;
+function openNote(note: NoteSummaryDTO): void {
+  if (selecting.value) {
+    toggle(note);
     return;
   }
-  if (selecting.value) toggle(id);
-  else void router.push(`/m/note/${id}`);
+  void router.push(`/m/note/${note.id}`);
 }
 
 /* ------------------------------ 数据 ------------------------------ */
@@ -146,12 +119,30 @@ async function create(): Promise<void> {
   }
 }
 
+/** 左滑到底直接删：进回收站，可恢复 */
+async function quickDelete(note: NoteSummaryDTO): Promise<void> {
+  try {
+    await notesApi.remove(note.id);
+    if (picked.value.has(note.id)) toggle(note);
+    ui.toast('已移入回收站', 2400);
+    await load();
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '删除失败');
+  }
+}
+
 onMounted(() => {
   void loadFolders();
   void load().then(hydrate);
 });
 
-watch(() => sync.dataVersion, () => void load());
+watch(
+  () => sync.dataVersion,
+  () => {
+    void loadFolders();
+    void load();
+  },
+);
 
 /* ------------------------------ 批量操作 ------------------------------ */
 
@@ -160,10 +151,13 @@ const moveItems = ref<SheetItem[]>([]);
 const busy = ref(false);
 
 /**
- * 系统返回键先关弹层，再退多选，都没有才让壳去退页面。
- * 弹层和多选都是「这一页里的临时状态」，按返回直接离开列表会让人以为刚才那步没生效。
+ * 系统返回键先关弹层 / 操作菜单，再退多选，都没有才让壳去退页面。
  */
 function onSystemBack(): void {
+  if (menuNote.value) {
+    menuNote.value = null;
+    return;
+  }
   if (sheet.value) {
     sheet.value = '';
     return;
@@ -171,8 +165,8 @@ function onSystemBack(): void {
   exitSelect();
 }
 
-watch([sheet, selecting], () => {
-  setBackHandler(sheet.value || selecting.value ? onSystemBack : null);
+watch([sheet, selecting, menuNote], () => {
+  setBackHandler(sheet.value || selecting.value || menuNote.value ? onSystemBack : null);
 });
 
 onUnmounted(() => clearBackHandler(onSystemBack));
@@ -187,6 +181,8 @@ const exportItems: SheetItem[] = [
   { key: 'html', label: '网页（.html）' },
   { key: 'docx', label: 'Word（.docx）' },
 ];
+
+const removeItems: SheetItem[] = [{ key: 'confirm', label: '移入回收站', danger: true }];
 
 function onAction(key: string): void {
   if (key === 'export') {
@@ -285,11 +281,12 @@ function onPick(key: string): void {
     <header class="m-bar">
       <template v-if="selecting">
         <button type="button" class="m-action" @click="exitSelect">取消</button>
-        <h1 style="text-align: center; font-size: 17px">已选 {{ pickedCount }} 项</h1>
-        <span style="width: 44px" />
+        <h1 class="m-title-center">已选 {{ pickedCount }} 项</h1>
+        <span class="m-bar-gap" />
       </template>
       <template v-else>
         <h1>笔记</h1>
+        <button v-if="notes.length" type="button" class="m-action" @click="startSelect">选择</button>
       </template>
     </header>
 
@@ -300,34 +297,23 @@ function onPick(key: string): void {
 
       <div v-else-if="!notes.length" class="m-empty">
         <strong>从第一条笔记开始</strong>
-        长按可以多选，右下角随时新建。
+        长按任意一条可以打开菜单，左滑可直接删除。
       </div>
 
-      <button
+      <MNoteRow
         v-for="note in notes"
         v-else
         :key="note.id"
-        type="button"
-        class="m-row"
-        :class="{ 'is-select': selecting }"
-        @click="onRow(note.id)"
-        @pointerdown="startPress(note.id)"
-        @pointerup="stopPress"
-        @pointercancel="stopPress"
-        @pointerleave="stopPress"
-      >
-        <span v-if="selecting" class="m-check" :class="{ on: picked.has(note.id) }" />
-        <span class="m-row-main">
-          <span class="m-row-title">{{ note.title || '无标题笔记' }}</span>
-          <span v-if="note.excerpt" class="m-row-sub">{{ clean(note.excerpt) }}</span>
-          <span class="m-row-meta">
-            {{ note.updated_at ? new Date(note.updated_at).toLocaleDateString('zh-CN') : '' }}
-            <template v-if="note.path_label || folderNames[note.folder_id ?? '']">
-              · {{ note.path_label || folderNames[note.folder_id ?? ''] }}
-            </template>
-          </span>
-        </span>
-      </button>
+        :note="note"
+        meta
+        :folder-label="note.path_label || folderNames[note.folder_id ?? ''] || ''"
+        :selecting="selecting"
+        :picked="picked.has(note.id)"
+        @open="openNote"
+        @toggle="toggle"
+        @menu="menuNote = $event"
+        @remove="quickDelete"
+      />
     </div>
 
     <button v-if="!selecting" type="button" class="m-fab" aria-label="新建笔记" @click="create">
@@ -338,7 +324,7 @@ function onPick(key: string): void {
 
     <!-- 多选操作条：选着东西时 Tab 栏藏起来，避免误触换页 -->
     <div v-if="selecting" class="m-batch">
-      <button type="button" :disabled="busy" @click="sheet = 'actions'">
+      <button type="button" :disabled="busy || !pickedCount" @click="sheet = 'actions'">
         {{ busy ? '处理中…' : '操作' }} · {{ pickedCount }}
       </button>
       <button type="button" @click="picked = new Set(notes.map((n) => n.id))">全选</button>
@@ -347,11 +333,26 @@ function onPick(key: string): void {
     <MSheet
       :open="sheet !== ''"
       :title="
-        sheet === 'export' ? '导出为' : sheet === 'move' ? '移动到' : sheet === 'remove' ? '删除这些笔记？' : '对这些笔记'
+        sheet === 'export'
+          ? '导出为'
+          : sheet === 'move'
+            ? '移动到'
+            : sheet === 'remove'
+              ? `删除所选 ${pickedCount} 篇？`
+              : '对这些笔记'
       "
-      :items="sheet === 'export' ? exportItems : sheet === 'move' ? moveItems : actionItems"
+      :items="
+        sheet === 'export' ? exportItems : sheet === 'move' ? moveItems : sheet === 'remove' ? removeItems : actionItems
+      "
       @pick="onPick"
       @close="sheet = ''"
+    />
+
+    <MNoteActions
+      :note="menuNote"
+      @close="menuNote = null"
+      @done="load"
+      @select="enterSelect"
     />
   </div>
 </template>
@@ -369,11 +370,6 @@ function onPick(key: string): void {
   padding: 12px var(--m-pad) 8px;
   font-size: var(--m-fs-meta);
   color: var(--text-2);
-}
-
-.m-row-main {
-  min-width: 0;
-  flex: 1 1 auto;
 }
 
 .m-batch {
@@ -399,6 +395,10 @@ function onPick(key: string): void {
   color: var(--text);
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--surface-border) 70%, transparent);
+}
+
+.m-batch button:disabled {
+  opacity: 0.45;
 }
 
 .m-batch button:first-child {

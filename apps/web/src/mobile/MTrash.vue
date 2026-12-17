@@ -3,24 +3,36 @@
  * 回收站（移动端）。
  *
  * 有删除就必须有回收站：手机上误删一次，桌面端不在手边就找不回来。
+ * 笔记和整个文件夹都在这里列出（与桌面同一套 `listTrashEntries`）：
+ * 点按或长按打开操作抽屉，左滑露出「恢复 / 删除」，划到底不直接执行 —— 彻底删除必须确认。
  */
-import { onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
-import type { NoteSummaryDTO } from '@donote/shared';
-import { notesApi } from '@/storage/notes';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  listTrashEntries,
+  purgeTrashEntry,
+  restoreTrashEntry,
+  type TrashEntry,
+} from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
+import MSwipeRow, { type SwipeAction } from './MSwipeRow.vue';
 import MSheet, { type SheetItem } from './MSheet.vue';
-import { goBack } from './back';
+import { clearBackHandler, goBack, setBackHandler } from './back';
+import { useRouter } from 'vue-router';
 
 const router = useRouter();
 const ui = useUiStore();
-const rows = ref<NoteSummaryDTO[]>([]);
+const rows = ref<TrashEntry[]>([]);
 const loading = ref(true);
-const target = ref<NoteSummaryDTO | null>(null);
+const target = ref<TrashEntry | null>(null);
 const confirmHard = ref(false);
 
+const swipeActions: SwipeAction[] = [
+  { key: 'restore', label: '恢复' },
+  { key: 'delete', label: '删除', danger: true },
+];
+
 const items: SheetItem[] = [
-  { key: 'restore', label: '恢复这篇' },
+  { key: 'restore', label: '恢复' },
   { key: 'hard', label: '彻底删除（不可恢复）', danger: true },
 ];
 
@@ -29,8 +41,7 @@ const hardItems: SheetItem[] = [{ key: 'hard', label: '确认彻底删除', dang
 async function load(): Promise<void> {
   loading.value = true;
   try {
-    const res = await notesApi.list({ trash: true });
-    rows.value = res.items;
+    rows.value = await listTrashEntries();
   } catch {
     ui.toast('回收站读取失败');
   } finally {
@@ -38,31 +49,66 @@ async function load(): Promise<void> {
   }
 }
 
+function openSheet(entry: TrashEntry, confirm: boolean): void {
+  confirmHard.value = confirm;
+  target.value = entry;
+}
+
+async function doRestore(entry: TrashEntry): Promise<void> {
+  try {
+    await restoreTrashEntry(entry);
+    ui.toast('已恢复', 2000);
+    await load();
+  } catch (err) {
+    ui.toast(err instanceof Error ? err.message : '恢复失败', 2800);
+  }
+}
+
 async function pick(key: string): Promise<void> {
-  const note = target.value;
-  if (!note) return;
+  const entry = target.value;
+  if (!entry) return;
   // 彻底删除要二次确认：第一次只是把抽屉换成确认项，第二次才真删
   if (key === 'hard' && !confirmHard.value) {
     confirmHard.value = true;
     return;
   }
-  confirmHard.value = false;
+  target.value = null;
   try {
     if (key === 'restore') {
-      await notesApi.restore(note.id);
+      await restoreTrashEntry(entry);
       ui.toast('已恢复', 2000);
     } else {
-      await notesApi.remove(note.id, true);
+      await purgeTrashEntry(entry);
       ui.toast('已彻底删除', 2000);
     }
-    target.value = null;
     await load();
-  } catch {
-    ui.toast('操作失败');
+  } catch (err) {
+    ui.toast(err instanceof Error ? err.message : '操作失败', 2800);
   }
 }
 
+function onSwipe(entry: TrashEntry, key: string): void {
+  if (key === 'restore') void doRestore(entry);
+  else openSheet(entry, true);
+}
+
+function onSystemBack(): void {
+  target.value = null;
+}
+
+watch(target, (entry) => {
+  setBackHandler(entry ? onSystemBack : null);
+});
+
 onMounted(load);
+onUnmounted(() => clearBackHandler(onSystemBack));
+
+function metaOf(entry: TrashEntry): string {
+  const when = entry.deletedAt ? new Date(entry.deletedAt).toLocaleString('zh-CN') : '';
+  const kind =
+    entry.kind === 'folder' ? `文件夹${entry.children.length ? ` · ${entry.children.length} 项` : ''}` : '笔记';
+  return `${when} · ${kind}`;
+}
 </script>
 
 <template>
@@ -80,26 +126,34 @@ onMounted(load);
         </svg>
       </button>
       <h1>回收站</h1>
-      <span class="hint">{{ rows.length }} 篇</span>
+      <span class="hint">{{ rows.length }} 项</span>
     </header>
 
-    <div class="m-body is-flush">
+    <div class="m-body">
       <div v-if="loading" class="m-empty">正在读取…</div>
       <div v-else-if="!rows.length" class="m-empty">
         <strong>回收站是空的</strong>
-        删掉的笔记会先放到这里。
+        删掉的笔记和文件夹会先放到这里。
       </div>
-      <button v-for="note in rows" v-else :key="note.id" type="button" class="m-row" @click="target = note">
-        <span class="m-row-title">{{ note.title || '无标题笔记' }}</span>
-        <span class="m-row-meta">
-          {{ note.deleted_at ? new Date(note.deleted_at).toLocaleString('zh-CN') : '' }}
-        </span>
-      </button>
+      <MSwipeRow
+        v-for="entry in rows"
+        v-else
+        :key="entry.entry"
+        :id="'trash:' + entry.entry"
+        :actions="swipeActions"
+        :full-swipe="false"
+        @action="(key) => onSwipe(entry, key)"
+      >
+        <button type="button" class="m-row" @click="openSheet(entry, false)">
+          <span class="m-row-title">{{ entry.title || '无标题' }}</span>
+          <span class="m-row-meta">{{ metaOf(entry) }}</span>
+        </button>
+      </MSwipeRow>
     </div>
 
     <MSheet
       :open="!!target"
-      :title="confirmHard ? '这一步不可撤销' : target?.title || '这篇笔记'"
+      :title="confirmHard ? '彻底删除后不可恢复' : target?.title || '这一项'"
       :items="confirmHard ? hardItems : items"
       @pick="pick"
       @close="target = null"

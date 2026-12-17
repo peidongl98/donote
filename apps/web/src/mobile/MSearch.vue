@@ -4,17 +4,24 @@
  *
  * 桌面把搜索塞在列表顶上；手机上那会吃掉首屏最宝贵的一段高度，且一进页面就抢焦点。
  * 这里做成独立页：进来直接弹键盘，输入即时出结果，点一条进阅读。
+ * 结果行和笔记列表同一套手势：长按菜单、左滑删除。
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
-import { notesApi } from '@/storage/notes';
+import { DavError, notesApi } from '@/storage/notes';
+import { useUiStore } from '@/stores/ui';
+import { clearBackHandler, setBackHandler } from './back';
+import MNoteRow from './MNoteRow.vue';
+import MNoteActions from './MNoteActions.vue';
 
 const router = useRouter();
+const ui = useUiStore();
 const keyword = ref('');
 const rows = ref<NoteSummaryDTO[]>([]);
 const loading = ref(false);
 const input = ref<HTMLInputElement | null>(null);
+const menuNote = ref<NoteSummaryDTO | null>(null);
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -40,6 +47,25 @@ watch(keyword, () => {
   timer = setTimeout(run, 260);
 });
 
+/* 返回键先把长按菜单收掉，再交给壳退页面 */
+function onSystemBack(): void {
+  menuNote.value = null;
+}
+
+watch(menuNote, (note) => {
+  setBackHandler(note ? onSystemBack : null);
+});
+
+async function quickDelete(note: NoteSummaryDTO): Promise<void> {
+  try {
+    await notesApi.remove(note.id);
+    ui.toast('已移入回收站', 2400);
+    await run();
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '删除失败');
+  }
+}
+
 onMounted(() => {
   // 自动聚焦：手机上少一次点击，键盘直接到位
   setTimeout(() => input.value?.focus(), 120);
@@ -48,6 +74,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
 });
+
+onUnmounted(() => clearBackHandler(onSystemBack));
 </script>
 
 <template>
@@ -75,18 +103,23 @@ onBeforeUnmount(() => {
         <strong>没有匹配</strong>
         换个关键词试试。
       </div>
-      <button
+      <MNoteRow
         v-for="note in rows"
         v-else
         :key="note.id"
-        type="button"
-        class="m-row"
-        @click="router.push(`/m/note/${note.id}`)"
-      >
-        <span class="m-row-title">{{ note.title || '无标题笔记' }}</span>
-        <span v-if="note.excerpt" class="m-row-sub">{{ note.excerpt.replace(/^[\s>#*\-+`]+/gm, "").replace(/\s+/g, " ") }}</span>
-      </button>
+        :note="note"
+        @open="router.push(`/m/note/${note.id}`)"
+        @menu="menuNote = $event"
+        @remove="quickDelete"
+      />
     </div>
+
+    <MNoteActions
+      :note="menuNote"
+      :allow-select="false"
+      @close="menuNote = null"
+      @done="run"
+    />
   </div>
 </template>
 

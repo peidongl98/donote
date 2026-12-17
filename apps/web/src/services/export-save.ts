@@ -24,9 +24,13 @@ export type DeliverResult = 'saved' | 'shared' | 'canceled';
  *     另存为，改用 Web Share API 直接把文件交给系统分享，失败再退化成下载；
  *  3. 纯浏览器：<a download> 下载。
  */
-export async function deliverZip(fileName: string, blob: Blob): Promise<DeliverResult> {
+export async function deliverFile(
+  fileName: string,
+  blob: Blob,
+  mime = 'application/octet-stream',
+): Promise<DeliverResult> {
   const { isTauriRuntime, isMobileShell } = await import('@/storage/transport');
-  const file = new File([blob], fileName, { type: 'application/zip' });
+  const file = new File([blob], fileName, { type: mime });
 
   // 鸿蒙：原生分享，分享完自动清理
   const harmony = (window as unknown as {
@@ -45,9 +49,10 @@ export async function deliverZip(fileName: string, blob: Blob): Promise<DeliverR
       const { save } = await import('@tauri-apps/plugin-dialog');
       const { invoke } = await import('@tauri-apps/api/core');
       const { toBase64 } = await import('@/utils/base64');
+      const ext = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase() || 'bin';
       const target = await save({
         defaultPath: fileName,
-        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
+        filters: [{ name: `${ext.toUpperCase()} 文件`, extensions: [ext] }],
       });
       if (typeof target !== 'string') return 'canceled';
       await invoke('write_bytes', { path: target, data: toBase64(await blob.arrayBuffer()) });
@@ -67,6 +72,10 @@ export async function deliverZip(fileName: string, blob: Blob): Promise<DeliverR
 
   downloadBlob(fileName, blob);
   return 'saved';
+}
+
+export async function deliverZip(fileName: string, blob: Blob): Promise<DeliverResult> {
+  return deliverFile(fileName, blob, 'application/zip');
 }
 
 function downloadBlob(fileName: string, blob: Blob): void {
