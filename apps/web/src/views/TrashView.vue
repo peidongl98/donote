@@ -24,6 +24,7 @@ import {
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { readTrashAuto, runTrashAutoClean } from '@/services/trash-auto';
+import { runOptimistic } from '@/services/optimistic';
 import AppDialog from '@/components/AppDialog.vue';
 import AppHeader from '@/components/AppHeader.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -96,23 +97,18 @@ async function askRestore(node: TrashEntry | TrashChild, entry: TrashEntry, top:
     assetsTarget.value = { node, entry };
     return;
   }
-  await runRestore(node, entry, top);
+  runRestore(node, entry, top);
 }
 
-async function runRestore(node: TrashEntry | TrashChild, entry: TrashEntry, top: boolean): Promise<void> {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    if (top) await restoreTrashEntry(entry);
-    else await restoreTrashChild(entry, node as TrashChild);
-    assetsTarget.value = null;
-    ui.toast('已恢复');
-    await load({ quiet: true });
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '恢复失败');
-  } finally {
-    busy.value = false;
-  }
+/** 恢复：界面先把条目拿走，网盘的「读回 → 写原位置 → 搬附件 → 删回收站那份」放后台 */
+function runRestore(node: TrashEntry | TrashChild, entry: TrashEntry, top: boolean): void {
+  assetsTarget.value = null;
+  runOptimistic({
+    paths: [top ? entry.path : node.path],
+    run: () => (top ? restoreTrashEntry(entry) : restoreTrashChild(entry, node as TrashChild)),
+    done: '已恢复',
+    fail: '恢复失败，条目已恢复',
+  });
 }
 
 function askPurge(node: TrashEntry | TrashChild, entry: TrashEntry, top: boolean): void {
@@ -120,22 +116,17 @@ function askPurge(node: TrashEntry | TrashChild, entry: TrashEntry, top: boolean
   purgeTarget.value = { node, entry, top };
 }
 
-async function runPurge(): Promise<void> {
+function runPurge(): void {
   const target = purgeTarget.value;
-  if (!target || busy.value) return;
-  busy.value = true;
-  try {
-    if (target.top) await purgeTrashEntry(target.entry);
-    else await purgeTrashChild(target.node as TrashChild);
-    purgeTarget.value = null;
-    ui.toast('已彻底删除');
-    await load({ quiet: true });
-  } catch (err) {
-    // 带上原因：限流（503）和「代码坏了」对用户是两件事，只说「删除失败」等于没说
-    ui.toast(err instanceof DavError ? err.message : '删除失败', 3600);
-  } finally {
-    busy.value = false;
-  }
+  if (!target) return;
+  purgeTarget.value = null;
+  const child = target.node as TrashChild;
+  runOptimistic({
+    paths: [target.top ? target.entry.path : child.path],
+    run: () => (target.top ? purgeTrashEntry(target.entry) : purgeTrashChild(child)),
+    done: '已彻底删除',
+    fail: '删除失败，条目已恢复',
+  });
 }
 
 /** 顶层笔记：点标题进详情（已删的笔记也能看，正文还在 .trash 里） */

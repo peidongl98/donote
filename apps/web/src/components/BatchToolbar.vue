@@ -10,11 +10,13 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { FolderDTO } from '@donote/shared';
-import { foldersApi, notesApi } from '@/storage/notes';
+import { decodeId, foldersApi, notesApi } from '@/storage/notes';
+import { clearRemoval, markRemoval } from '@/storage/pending-removal';
 import { batchExecute, summarize } from '@/services/batch';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
 import { useSelectionStore, type SelectionContext, type SelectionSource } from '@/stores/selection';
+import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import type { FolderRow } from '@/utils/folder-tree';
 import AppDialog from '@/components/AppDialog.vue';
@@ -87,9 +89,19 @@ function moveOne(id: string, parentId: string | null): Promise<unknown> {
     : notesApi.update(id, { folder_id: parentId });
 }
 
-async function run(verb: string, operation: (id: string) => Promise<unknown>): Promise<void> {
+async function run(
+  verb: string,
+  operation: (id: string) => Promise<unknown>,
+  optimistic = false,
+): Promise<void> {
   if (busy.value || !props.ids.length) return;
   const items = [...props.ids];
+  const sync = useSyncStore();
+  // 乐观：先在界面上把要删 / 要恢复的条目拿掉，逐条请求在后台照旧排队
+  if (optimistic) {
+    for (const id of items) markRemoval(decodeId(id));
+    sync.bumpData();
+  }
   busy.value = true;
   retryable.value = false;
   hintReason.value = '';
@@ -112,6 +124,10 @@ async function run(verb: string, operation: (id: string) => Promise<unknown>): P
   } finally {
     busy.value = false;
     progress.value = null;
+    if (optimistic) {
+      for (const id of items) clearRemoval(decodeId(id));
+      sync.bumpData();
+    }
   }
 }
 
@@ -120,14 +136,20 @@ function askRemove(): void {
 }
 
 function restoreAll(): void {
-  void run('恢复', (id) => notesApi.restore(id));
+  void run('恢复', (id) => notesApi.restore(id), props.context === 'trash');
 }
 
 function submitConfirm(): void {
   const kind = confirm.value;
   confirm.value = '';
-  if (kind === 'purge') void run('彻底删除', (id) => notesApi.remove(id, true));
-  else void run(props.context === 'folders' ? '解散' : '删除', removeOne);
+  if (kind === 'purge') void run('彻底删除', (id) => notesApi.remove(id, true), props.context === 'trash');
+  else
+    void run(
+      props.context === 'folders' ? '解散' : '删除',
+      removeOne,
+      // 删除笔记是移进回收站，可以乐观；「解散文件夹」的内容要上移，不拿占位挡
+      props.context === 'notes',
+    );
 }
 
 function submitMove(parentId: string | null): void {

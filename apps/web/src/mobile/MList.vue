@@ -10,11 +10,12 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
 import { clearBackHandler, setBackHandler } from './back';
-import { DavError, foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
+import { decodeId, foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
+import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MNoteRow from './MNoteRow.vue';
 import MNoteActions from './MNoteActions.vue';
@@ -119,16 +120,14 @@ async function create(): Promise<void> {
   }
 }
 
-/** 左滑到底直接删：进回收站，可恢复 */
-async function quickDelete(note: NoteSummaryDTO): Promise<void> {
-  try {
-    await notesApi.remove(note.id);
-    if (picked.value.has(note.id)) toggle(note);
-    ui.toast('已移入回收站', 2400);
-    await load();
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  }
+/** 左滑到底直接删：进回收站，可恢复。界面先移除，网盘的读改写放后台 */
+function quickDelete(note: NoteSummaryDTO): void {
+  runOptimistic({
+    paths: [decodeId(note.id)],
+    run: () => notesApi.remove(note.id),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
 }
 
 onMounted(() => {
@@ -255,17 +254,18 @@ async function doMove(target: string): Promise<void> {
   }
 }
 
-async function doRemove(): Promise<void> {
+function doRemove(): void {
   sheet.value = '';
   const ids = pickedIds.value;
-  try {
-    for (const id of ids) await notesApi.remove(id);
-    ui.toast(`已移入回收站：${ids.length} 篇`, 2400);
-    exitSelect();
-    await load();
-  } catch {
-    ui.toast('删除失败，稍后再试');
-  }
+  exitSelect();
+  runOptimistic({
+    paths: ids.map(decodeId),
+    run: async () => {
+      for (const id of ids) await notesApi.remove(id);
+    },
+    done: `已移入回收站：${ids.length} 篇`,
+    fail: '删除失败，条目已恢复',
+  });
 }
 
 function onPick(key: string): void {

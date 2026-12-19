@@ -9,14 +9,17 @@
 import { onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
-import { DavError, notesApi } from '@/storage/notes';
+import { decodeId, notesApi } from '@/storage/notes';
+import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
+import { runOptimistic } from '@/services/optimistic';
 import { clearBackHandler, setBackHandler } from './back';
 import MNoteRow from './MNoteRow.vue';
 import MNoteActions from './MNoteActions.vue';
 
 const router = useRouter();
 const ui = useUiStore();
+const sync = useSyncStore();
 const keyword = ref('');
 const rows = ref<NoteSummaryDTO[]>([]);
 const loading = ref(false);
@@ -25,13 +28,13 @@ const menuNote = ref<NoteSummaryDTO | null>(null);
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-async function run(): Promise<void> {
+async function run(quiet = false): Promise<void> {
   const q = keyword.value.trim();
   if (!q) {
     rows.value = [];
     return;
   }
-  loading.value = true;
+  if (!quiet) loading.value = true;
   try {
     const res = await notesApi.list({ q });
     rows.value = res.items;
@@ -56,15 +59,22 @@ watch(menuNote, (note) => {
   setBackHandler(note ? onSystemBack : null);
 });
 
-async function quickDelete(note: NoteSummaryDTO): Promise<void> {
-  try {
-    await notesApi.remove(note.id);
-    ui.toast('已移入回收站', 2400);
-    await run();
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  }
+function quickDelete(note: NoteSummaryDTO): void {
+  runOptimistic({
+    paths: [decodeId(note.id)],
+    run: () => notesApi.remove(note.id),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
 }
+
+/** 乐观删除 / 后台结果落地都会让 dataVersion 变一次：重跑当前搜索对齐列表 */
+watch(
+  () => sync.dataVersion,
+  () => {
+    if (keyword.value.trim()) void run(true);
+  },
+);
 
 onMounted(() => {
   // 自动聚焦：手机上少一次点击，键盘直接到位

@@ -9,8 +9,9 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { FolderDTO } from '@donote/shared';
-import { DavError, foldersApi, notesApi } from '@/storage/notes';
+import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
+import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
 
@@ -183,18 +184,16 @@ async function doMove(target: string): Promise<void> {
   }
 }
 
-async function doRemove(): Promise<void> {
+function doRemove(): void {
   const folder = props.folder;
-  if (!folder || busy.value) return;
-  busy.value = true;
-  try {
-    await foldersApi.trash(folder.id);
-    finish('已移入回收站');
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-  }
+  if (!folder) return;
+  runOptimistic({
+    paths: [decodeId(folder.id)],
+    tree: true,
+    run: () => foldersApi.trash(folder.id),
+    fail: '删除失败，条目已恢复',
+  });
+  finish('已移入回收站');
 }
 </script>
 

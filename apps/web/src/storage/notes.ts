@@ -35,6 +35,7 @@ import {
   uniqueName,
 } from '@/services/attachments';
 import { excerptOf, parseNote, serializeNote, type NoteMeta } from './frontmatter';
+import { isRemoving } from './pending-removal';
 
 /** 视图层一直用的是这个名字，这里保持导出，避免无谓的改动面 */
 export { StorageError as DavError };
@@ -779,6 +780,9 @@ export const notesApi = {
       }
     }
 
+    // 乐观删除：已经点了删除、后台还在处理的条目先不露面
+    rows = rows.filter((row) => !isRemoving(decodeId(row.id)));
+
     const tag = query.tag?.trim();
     if (tag) rows = rows.filter((row) => row.tags.includes(tag));
 
@@ -874,7 +878,7 @@ export const notesApi = {
     const out: PageChild[] = [];
 
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || isAssetsDir(entry.name)) continue;
+      if (entry.name.startsWith('.') || isAssetsDir(entry.name) || isRemoving(entry.path)) continue;
       if (entry.isDirectory) {
         const isPage = await hasIndexFile(entry.path);
         out.push({
@@ -915,9 +919,9 @@ export const notesApi = {
    * 从同一次目录遍历里算，不额外发请求；同名多篇时取**路径最浅**的那一篇（最靠外的）。
    */
   async titleIndex(): Promise<Record<string, string>> {
-    const rows = entryTitles(await tree()).sort(
-      (a, b) => a.rel.split('/').length - b.rel.split('/').length,
-    );
+    const rows = entryTitles(await tree())
+      .filter((row) => !isRemoving(row.rel))
+      .sort((a, b) => a.rel.split('/').length - b.rel.split('/').length);
     const out: Record<string, string> = {};
     for (const row of rows) {
       if (!(row.title in out)) out[row.title] = encodeId(row.rel);
@@ -1117,21 +1121,23 @@ export const foldersApi = {
       countByDir.set(dir, (countByDir.get(dir) ?? 0) + 1);
     }
 
-    const items: FolderDTO[] = dirs.map((dir) => {
-      const parent = parentOf(dir.path);
-      const page = pages.get(dir.path);
-      return {
-        id: encodeId(dir.path),
-        parent_id: parent ? encodeId(parent) : null,
-        name: dir.name,
-        created_at: dir.mtime ?? 0,
-        updated_at: dir.mtime ?? 0,
-        // 直系 .md 数；页面自己的 index.md 不算（它代表这个目录本身）
-        note_count: countByDir.get(dir.path) ?? 0,
-        // 目录里有 index.md → 这个目录是一个**页面**，给出那篇笔记的 id
-        page_id: page ? encodeId(page.path) : null,
-      };
-    });
+    const items: FolderDTO[] = dirs
+      .filter((dir) => !isRemoving(dir.path))
+      .map((dir) => {
+        const parent = parentOf(dir.path);
+        const page = pages.get(dir.path);
+        return {
+          id: encodeId(dir.path),
+          parent_id: parent ? encodeId(parent) : null,
+          name: dir.name,
+          created_at: dir.mtime ?? 0,
+          updated_at: dir.mtime ?? 0,
+          // 直系 .md 数；页面自己的 index.md 不算（它代表这个目录本身）
+          note_count: countByDir.get(dir.path) ?? 0,
+          // 目录里有 index.md → 这个目录是一个**页面**，给出那篇笔记的 id
+          page_id: page ? encodeId(page.path) : null,
+        };
+      });
     items.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 
     return { items };
@@ -1398,7 +1404,9 @@ function lastSegment(rel: string): string {
 /** 读子项（跳过点开头的与 .assets —— 附件跟着它那篇笔记走，不单独成节点） */
 async function readTrashChildren(dir: string, prefix = '', depth = 0): Promise<TrashChild[]> {
   if (depth > 6) return [];
-  const entries = (await listDir(dir)).filter((entry) => !entry.name.startsWith('.'));
+  const entries = (await listDir(dir)).filter(
+    (entry) => !entry.name.startsWith('.') && !isRemoving(entry.path),
+  );
   const out: TrashChild[] = [];
 
   for (const entry of entries) {
@@ -1436,7 +1444,7 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
   }
 
   const rows = await mapLimited(entries, 4, async (entry): Promise<TrashEntry | null> => {
-    if (entry.name.startsWith('.')) return null;
+    if (entry.name.startsWith('.') || isRemoving(entry.path)) return null;
 
     if (entry.isDirectory) {
       // 笔记的附件目录也躺在 .trash 里（`<前缀>.assets`），它不是独立条目

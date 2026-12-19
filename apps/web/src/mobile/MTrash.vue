@@ -13,7 +13,9 @@ import {
   restoreTrashEntry,
   type TrashEntry,
 } from '@/storage/notes';
+import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
+import { runOptimistic } from '@/services/optimistic';
 import MSwipeRow, { type SwipeAction } from './MSwipeRow.vue';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
@@ -21,6 +23,7 @@ import { useRouter } from 'vue-router';
 
 const router = useRouter();
 const ui = useUiStore();
+const sync = useSyncStore();
 const rows = ref<TrashEntry[]>([]);
 const loading = ref(true);
 const target = ref<TrashEntry | null>(null);
@@ -38,8 +41,8 @@ const items: SheetItem[] = [
 
 const hardItems: SheetItem[] = [{ key: 'hard', label: '确认彻底删除', danger: true }];
 
-async function load(): Promise<void> {
-  loading.value = true;
+async function load(quiet = false): Promise<void> {
+  if (!quiet) loading.value = true;
   try {
     rows.value = await listTrashEntries();
   } catch {
@@ -54,17 +57,16 @@ function openSheet(entry: TrashEntry, confirm: boolean): void {
   target.value = entry;
 }
 
-async function doRestore(entry: TrashEntry): Promise<void> {
-  try {
-    await restoreTrashEntry(entry);
-    ui.toast('已恢复', 2000);
-    await load();
-  } catch (err) {
-    ui.toast(err instanceof Error ? err.message : '恢复失败', 2800);
-  }
+function doRestore(entry: TrashEntry): void {
+  runOptimistic({
+    paths: [entry.path],
+    run: () => restoreTrashEntry(entry),
+    done: '已恢复',
+    fail: '恢复失败，条目已恢复',
+  });
 }
 
-async function pick(key: string): Promise<void> {
+function pick(key: string): void {
   const entry = target.value;
   if (!entry) return;
   // 彻底删除要二次确认：第一次只是把抽屉换成确认项，第二次才真删
@@ -73,22 +75,17 @@ async function pick(key: string): Promise<void> {
     return;
   }
   target.value = null;
-  try {
-    if (key === 'restore') {
-      await restoreTrashEntry(entry);
-      ui.toast('已恢复', 2000);
-    } else {
-      await purgeTrashEntry(entry);
-      ui.toast('已彻底删除', 2000);
-    }
-    await load();
-  } catch (err) {
-    ui.toast(err instanceof Error ? err.message : '操作失败', 2800);
-  }
+  const restore = key === 'restore';
+  runOptimistic({
+    paths: [entry.path],
+    run: () => (restore ? restoreTrashEntry(entry) : purgeTrashEntry(entry)),
+    done: restore ? '已恢复' : '已彻底删除',
+    fail: restore ? '恢复失败，条目已恢复' : '删除失败，条目已恢复',
+  });
 }
 
 function onSwipe(entry: TrashEntry, key: string): void {
-  if (key === 'restore') void doRestore(entry);
+  if (key === 'restore') doRestore(entry);
   else openSheet(entry, true);
 }
 
@@ -100,7 +97,13 @@ watch(target, (entry) => {
   setBackHandler(entry ? onSystemBack : null);
 });
 
-onMounted(load);
+/** 乐观占位变化 / 后台结果落地后重取一次（安静地取，不退回「正在读取」） */
+watch(
+  () => sync.dataVersion,
+  () => void load(true),
+);
+
+onMounted(() => void load());
 onUnmounted(() => clearBackHandler(onSystemBack));
 
 function metaOf(entry: TrashEntry): string {

@@ -15,6 +15,7 @@ import { decodeId, notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
 import { pickImage } from '@/services/pick-image';
 import { uploadAttachment } from '@/services/attachments';
+import { runOptimistic } from '@/services/optimistic';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
 import {
@@ -83,8 +84,11 @@ let pending = false;
  * （免费版 600 次 / 30 分钟）。
  */
 let dirty = false;
+/** 已经点了删除：卸载时不再把未落盘的改动写回去（写回去会和后台删除抢同一个文件） */
+let removed = false;
 
 async function flush(): Promise<void> {
+  if (removed) return;
   if (saving) {
     pending = true;
     return;
@@ -204,13 +208,19 @@ async function onMore(key: string): Promise<void> {
   else if (key === 'source') mode.value = 'source';
   else if (key === 'wysiwyg') mode.value = 'wysiwyg';
   else if (key === 'delete') {
-    try {
-      await notesApi.remove(id.value);
-      ui.toast('已移入回收站', 2200);
-      await router.replace('/m');
-    } catch {
-      ui.toast('删除失败');
+    removed = true;
+    dirty = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
     }
+    runOptimistic({
+      paths: [decodeId(id.value)],
+      run: () => notesApi.remove(id.value),
+      done: '已移入回收站',
+      fail: '删除失败，条目已恢复',
+    });
+    await router.replace('/m');
   }
 }
 

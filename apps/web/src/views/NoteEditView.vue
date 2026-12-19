@@ -17,6 +17,7 @@ import { clampDocWidth } from '@/components/editor/doc-width';
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
 import { saveFile } from '@/services/export-save';
+import { runOptimistic } from '@/services/optimistic';
 import { clearDraft, readDraft, writeDraft } from '@/services/editor-draft';
 import { suggestTags } from '@/utils/suggest-tags';
 
@@ -157,6 +158,8 @@ async function pickAndInsertImage(): Promise<void> {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saving = false;
 let pending = false;
+/** 已经点了删除：卸载时不再把未落盘的改动写回去（写回去会和后台删除抢同一个文件） */
+let removed = false;
 /** 最后一次改动的时间。云端换版本要不要覆盖正文，靠它判「手是不是刚离开」 */
 let lastEditAt = 0;
 /** 草稿写入的防抖句柄（打一个字写一次 localStorage 没必要） */
@@ -391,7 +394,7 @@ async function load(): Promise<void> {
  * 避免「连打两个字触发两次并发写入，后发的先到 → 内容回退」。
  */
 async function save(): Promise<void> {
-  if (isTrashed.value) return;
+  if (removed || isTrashed.value) return;
   if (saving) {
     pending = true;
     return;
@@ -454,7 +457,7 @@ function scheduleSave(): void {
 async function flush(): Promise<void> {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
-  if (isTrashed.value || (!saving && status.value !== 'dirty')) return;
+  if (removed || isTrashed.value || (!saving && status.value !== 'dirty')) return;
   const done = new Promise<void>((resolve) => idleWaiters.push(resolve));
   if (!saving) void save();
   await done;
@@ -598,33 +601,37 @@ async function moveTo(folderId: string | null): Promise<void> {
 
 /* --------------------------- 删除 --------------------------- */
 
-async function softDelete(): Promise<void> {
-  busy.value = true;
-  try {
-    await notesApi.remove(noteId.value);
-    ui.toast('已移入回收站');
-    await router.replace('/');
-  } catch (err) {
-    // 带上原因：撞限流（503）与「代码坏了」对用户是两件事，只说「删除失败」等于没说
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-    deleteOpen.value = false;
-  }
+function stopSaving(): void {
+  removed = true;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  clearDraft(noteId.value);
 }
 
-async function hardDelete(): Promise<void> {
-  busy.value = true;
-  try {
-    await notesApi.remove(noteId.value, true);
-    ui.toast('已彻底删除');
-    await router.replace('/trash');
-  } catch {
-    ui.toast('删除失败');
-  } finally {
-    busy.value = false;
-    hardDeleteOpen.value = false;
-  }
+function softDelete(): void {
+  stopSaving();
+  deleteOpen.value = false;
+  runOptimistic({
+    paths: [decodeId(noteId.value)],
+    run: () => notesApi.remove(noteId.value),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
+  void router.replace('/');
+}
+
+function hardDelete(): void {
+  stopSaving();
+  hardDeleteOpen.value = false;
+  runOptimistic({
+    paths: [decodeId(noteId.value)],
+    run: () => notesApi.remove(noteId.value, true),
+    done: '已彻底删除',
+    fail: '删除失败，条目已恢复',
+  });
+  void router.replace('/trash');
 }
 
 async function restore(): Promise<void> {

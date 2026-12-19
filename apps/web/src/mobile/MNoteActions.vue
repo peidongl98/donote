@@ -12,6 +12,7 @@ import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
 import { buildExportHtml } from '@/services/export-html';
 import { deliverFile, type DeliverResult } from '@/services/export-save';
+import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
 
@@ -156,18 +157,15 @@ async function doMove(target: string): Promise<void> {
   }
 }
 
-async function doRemove(): Promise<void> {
+function doRemove(): void {
   const note = props.note;
-  if (!note || busy.value) return;
-  busy.value = true;
-  try {
-    await notesApi.remove(note.id);
-    finish('已移入回收站');
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-  }
+  if (!note) return;
+  runOptimistic({
+    paths: [decodeId(note.id)],
+    run: () => notesApi.remove(note.id),
+    fail: '删除失败，条目已恢复',
+  });
+  finish('已移入回收站');
 }
 
 function safeName(title: string): string {

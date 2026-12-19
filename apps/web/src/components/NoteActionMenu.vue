@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { NoteSummaryDTO } from '@donote/shared';
-import { DavError, notesApi } from '@/storage/notes';
+import { DavError, decodeId, notesApi } from '@/storage/notes';
 import { useEditingStore } from '@/stores/editing';
 import { useUiStore } from '@/stores/ui';
+import { runOptimistic } from '@/services/optimistic';
 import AppDialog from '@/components/AppDialog.vue';
 import MoveDialog from '@/components/MoveDialog.vue';
 
@@ -96,20 +97,16 @@ async function moveTo(folderId: string | null): Promise<void> {
   }
 }
 
-async function softDelete(): Promise<void> {
+function softDelete(): void {
   const note = props.note;
   if (!note) return;
-  busy.value = true;
-  try {
-    await notesApi.remove(note.id);
-    deleteOpen.value = false;
-    finish('已移入回收站');
-  } catch (err) {
-    // 带上原因：撞限流（503）与「代码坏了」对用户是两件事，只说「删除失败」等于没说
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-  }
+  deleteOpen.value = false;
+  runOptimistic({
+    paths: [decodeId(note.id)],
+    run: () => notesApi.remove(note.id),
+    fail: '删除失败，条目已恢复',
+  });
+  finish('已移入回收站');
 }
 </script>
 

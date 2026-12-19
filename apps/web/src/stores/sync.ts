@@ -69,15 +69,18 @@ export const useSyncStore = defineStore('sync', () => {
     version.value++;
   }
 
+  /** 作废遍历缓存并让在屏视图重取一次（本地改动后 / 乐观删除占位变化时用） */
+  function bumpData(): void {
+    invalidateTree();
+    dataVersion.value++;
+  }
+
   function attach(next: CachedStorage): void {
     if (cache.value) return;
     cache.value = next;
     next.subscribe(refresh);
     // 后台校验发现云端变了：作废遍历缓存，并让在屏的视图重取一次
-    next.subscribeData(() => {
-      invalidateTree();
-      dataVersion.value++;
-    });
+    next.subscribeData(bumpData);
     void cacheStore()
       .location()
       .then((info) => {
@@ -210,6 +213,7 @@ export const useSyncStore = defineStore('sync', () => {
     dir,
     fallback,
     dataVersion,
+    bumpData,
     attach,
     detach,
     hasCopy,

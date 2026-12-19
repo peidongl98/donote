@@ -11,11 +11,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
-import { DavError, foldersApi, notesApi } from '@/storage/notes';
+import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
+import { runOptimistic } from '@/services/optimistic';
 import { clearBackHandler, setBackHandler } from './back';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
@@ -240,16 +241,14 @@ function openFolderMenu(folder: FolderDTO, mode: FolderMenuMode): void {
   menuFolder.value = folder;
 }
 
-/** 左滑到底直接删笔记：进回收站，可恢复 */
-async function quickDeleteNote(note: NoteSummaryDTO): Promise<void> {
-  try {
-    await notesApi.remove(note.id);
-    if (pickedNotes.value.has(note.id)) toggleNote(note);
-    ui.toast('已移入回收站', 2400);
-    await reload();
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  }
+/** 左滑到底直接删笔记：进回收站，可恢复。界面先移除，网盘的读改写放后台 */
+function quickDeleteNote(note: NoteSummaryDTO): void {
+  runOptimistic({
+    paths: [decodeId(note.id)],
+    run: () => notesApi.remove(note.id),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
 }
 
 /* ------------------------------ 新建 / 批量操作 ------------------------------ */
@@ -430,19 +429,21 @@ async function doMove(target: string): Promise<void> {
   }
 }
 
-async function doRemove(): Promise<void> {
+function doRemove(): void {
   sheet.value = '';
   const folderIds = [...pickedFolders.value];
   const noteIds = [...pickedNotes.value];
-  try {
-    for (const id of folderIds) await foldersApi.trash(id);
-    for (const id of noteIds) await notesApi.remove(id);
-    ui.toast(`已移入回收站：${folderIds.length + noteIds.length} 项`, 2400);
-    exitSelect();
-    await reload();
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败，稍后再试');
-  }
+  exitSelect();
+  runOptimistic({
+    paths: [...folderIds, ...noteIds].map(decodeId),
+    tree: true,
+    run: async () => {
+      for (const id of folderIds) await foldersApi.trash(id);
+      for (const id of noteIds) await notesApi.remove(id);
+    },
+    done: `已移入回收站：${folderIds.length + noteIds.length} 项`,
+    fail: '删除失败，条目已恢复',
+  });
 }
 
 function onPick(key: string): void {

@@ -18,6 +18,7 @@ import { DavError, containerDirOf, decodeId, foldersApi, notesApi } from '@/stor
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
 import { saveFile } from '@/services/export-save';
+import { runOptimistic } from '@/services/optimistic';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { isTauriRuntime } from '@/storage/transport';
@@ -578,22 +579,19 @@ async function submitMove(folderId: string | null): Promise<void> {
   }
 }
 
-/** 删除文件夹：整棵子树作为一个整体进 `.trash`（不是解散） */
-async function submitDeleteFolder(): Promise<void> {
+/** 删除文件夹：整棵子树作为一个整体进 `.trash`（不是解散）。界面先移除，网盘请求放后台 */
+function submitDeleteFolder(): void {
   const target = deleteFolderTarget.value;
   if (!target) return;
-  busy.value = true;
-  try {
-    await foldersApi.trash(target.id);
-    deleteFolderOpen.value = false;
-    ui.toast('已移入回收站');
-    await load();
-    await leaveIfCurrent(target, 'folder');
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-  }
+  deleteFolderOpen.value = false;
+  runOptimistic({
+    paths: [decodeId(target.id)],
+    tree: true,
+    run: () => foldersApi.trash(target.id),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
+  void leaveIfCurrent(target, 'folder');
 }
 
 /** 解散：内容上移到上一级，文件夹本身消失（不进回收站） */
@@ -614,22 +612,17 @@ async function submitDismiss(): Promise<void> {
   }
 }
 
-async function submitDeleteNote(): Promise<void> {
+function submitDeleteNote(): void {
   const target = deleteNoteTarget.value;
   if (!target) return;
-  busy.value = true;
-  try {
-    await notesApi.remove(target.id);
-    deleteNoteOpen.value = false;
-    ui.toast('已移入回收站');
-    await load();
-    await leaveIfCurrent(target, 'note');
-  } catch (err) {
-    // 带上原因：撞限流（503）与「代码坏了」对用户是两件事，只说「删除失败」等于没说
-    ui.toast(err instanceof DavError ? err.message : '删除失败');
-  } finally {
-    busy.value = false;
-  }
+  deleteNoteOpen.value = false;
+  runOptimistic({
+    paths: [decodeId(target.id)],
+    run: () => notesApi.remove(target.id),
+    done: '已移入回收站',
+    fail: '删除失败，条目已恢复',
+  });
+  void leaveIfCurrent(target, 'note');
 }
 
 const deleteCounts = computed(() =>
