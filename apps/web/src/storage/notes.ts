@@ -1518,6 +1518,32 @@ function parseStamp(name: string): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+/**
+ * 删除时间统一成毫秒；认不出来 / 非正数一律返回 0（未知）。
+ *
+ * 0 的含义是「不知道多久以前删的」，自动清理绝不能把它当成已过期：
+ * 宁可留着让用户手动删，也不能因为读不到时间就把最近删的东西清掉。
+ * < 1e12 的值按秒级 Unix 时间戳兼容（×1000）—— 旧数据 / 外部工具可能写秒。
+ */
+function normalizeDeletedAt(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return value < 1e12 ? Math.round(value * 1000) : value;
+}
+
+/**
+ * 从回收站条目名里读删除时间。
+ * 笔记：`<13 位毫秒 / 10 位秒>-<随机>-标题.md`；文件夹：`YYYYMMDD-HHMMSS_名字`。
+ * 正文 / frontmatter 读不到时这是最可靠的兜底。
+ */
+function stampFromTrashName(name: string): number {
+  const numeric = /^(\d{10,13})-/.exec(name);
+  if (numeric) {
+    const at = normalizeDeletedAt(Number(numeric[1]));
+    if (at) return at;
+  }
+  return normalizeDeletedAt(parseStamp(name));
+}
+
 /** 同一秒删两个同名文件夹时不覆盖：补 ` 2`、` 3`… */
 async function uniqueTrashEntry(base: string): Promise<string> {
   // 走本地索引：这一刻刚写进 `.trash` 的副本已经在索引里，等云端列目录会白排 3 秒队
@@ -1599,7 +1625,7 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
         path: entry.path,
         kind: 'folder',
         title,
-        deletedAt: parseStamp(entry.name) ?? entry.mtime ?? 0,
+        deletedAt: stampFromTrashName(entry.name) || normalizeDeletedAt(entry.mtime),
         origin: origin || title,
         children: await readTrashChildren(entry.path),
       };
@@ -1613,7 +1639,11 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
       path: entry.path,
       kind: 'note',
       title: parsed?.title ?? stripTrashStamp(baseName(entry.path)),
-      deletedAt: parsed?.deleted_at ?? entry.mtime ?? 0,
+      // frontmatter 没写 / 读不到正文时：退回文件名里的删除时间戳，再退回目录项 mtime；都没有就是 0（未知）
+      deletedAt:
+        normalizeDeletedAt(parsed?.deleted_at) ||
+        stampFromTrashName(entry.name) ||
+        normalizeDeletedAt(entry.mtime),
       origin: parsed?.deleted_from ?? stripTrashStamp(baseName(entry.path)),
       children: [],
     };
@@ -1725,7 +1755,11 @@ export async function purgeTrashChild(child: TrashChild): Promise<void> {
 export async function purgeExpiredTrash(days: number, known?: TrashEntry[]): Promise<number> {
   if (!(days > 0)) return 0;
   const deadline = Date.now() - days * 24 * 60 * 60 * 1000;
-  const expired = (known ?? (await listTrashEntries())).filter((entry) => entry.deletedAt <= deadline);
+  // 只清「明确过期」的：deletedAt 为 0（时间未知）或非法值的一律跳过，绝不把未知当过期
+  const expired = (known ?? (await listTrashEntries())).filter((entry) => {
+    const at = normalizeDeletedAt(entry.deletedAt);
+    return at > 0 && at <= deadline;
+  });
 
   let done = 0;
   for (const entry of expired) {
