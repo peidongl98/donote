@@ -908,14 +908,33 @@ export function insertWikilink(e: Editor | null, name: string): void {
     const view = ctx.get(editorViewCtx);
     const { state } = view;
     const { from, to, empty } = state.selection;
-    // 填了名字就用名字；没填就把选中的那串文字当名字
+    // 填了名字就用名字；没填且选中了文字，就把选中的那串文字当名字
     const label = name.trim() || (empty ? '' : state.doc.textBetween(from, to).trim());
-    if (!label) return;
+    if (!label) {
+      /*
+       * 没名字也没选区：只插入开头的 `[[`，光标停在它后面，接着打字就是补全查询。
+       * 不能预先补上闭合的 `]]` —— 每敲一个字文档都形如 `[[查询|]]`，会被当成
+       * 「已经写完的链接」，补全菜单按“不在旧链接里弹菜单”的规则立刻收起。
+       * 选中候选时，查询词连同 `[[` 一起换成 `[[名字]]`（见 WikilinkMenu.confirm）。
+       */
+      const text = '[[';
+      const tr = state.tr.insertText(text, from, to);
+      if (!empty) tr.removeMark(from, from + text.length);
+      tr.setSelection(Selection.near(tr.doc.resolve(from + text.length)));
+      view.dispatch(tr.scrollIntoView());
+      view.focus();
+      return;
+    }
     const text = `[[${label}]]`;
     const tr = state.tr.insertText(text, from, to);
-    if (!empty) tr.removeMark(from, from + text.length);
-    // 没选区时把光标收进括号中间（`[[|]]`），接着打字直接补全
-    if (empty) tr.setSelection(Selection.near(tr.doc.resolve(from + 2)));
+    // 插入会沿用原位置的标记（加粗 / 链接），必须清掉，否则 `[[**文字**]]` 认不出来
+    tr.removeMark(from, from + text.length);
+    /*
+     * 有名字时把光标放在闭合括号**之后**。
+     * 放到 `[[` 后面（`[[|名字]]`）会让补全菜单立刻弹出来，要求再手动选一次；
+     * 选了之后 `[[名字]]` 还会被替换成 `[[新名]]名字]]`，显示从页面块退化成蓝色行内链接。
+     */
+    tr.setSelection(Selection.near(tr.doc.resolve(from + text.length)));
     view.dispatch(tr.scrollIntoView());
     view.focus();
   });

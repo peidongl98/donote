@@ -5,6 +5,7 @@
  *   点按 = 打开；长按 = 弹出这一条的操作菜单；左滑 = 露出尾部操作（再划到底直接执行删除）。
  */
 import { ref } from 'vue';
+import { haptic } from './haptic';
 
 /** 同一时刻只允许一行处于「左滑露出操作」的状态，手指碰到另一行就收回去 */
 export const activeSwipeId = ref<string | null>(null);
@@ -65,7 +66,7 @@ export function createLongPress(onLong: () => void, delay = 450): LongPress {
       timer = setTimeout(() => {
         stop();
         fired = true;
-        if ('vibrate' in navigator) navigator.vibrate?.(8);
+        haptic(8);
         onLong();
       }, delay);
     },

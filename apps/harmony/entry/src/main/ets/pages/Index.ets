@@ -1,6 +1,8 @@
 import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { motion } from '@kit.MultimodalAwarenessKit';
 import { DavBridge } from '../common/DavBridge';
 
 /**
@@ -26,6 +28,13 @@ struct Index {
   private insetBottom: number = 0;
   /** 上一次「再滑一次退出」提示的时刻，两秒内第二次才真的交给系统 */
   private lastBackAt: number = 0;
+  /** 左右手识别的合成结果（left / right / unknown），页面加载完补推一次 */
+  private lastHand: string = 'unknown';
+  /** 系统最近一次上报的单手握持手 / 操作手；空串表示未知或双手 */
+  private holdingSide: string = '';
+  private operatingSide: string = '';
+  private holdingBound: boolean = false;
+  private operatingBound: boolean = false;
 
   aboutToAppear(): void {
     // 打开调试端口：电脑上 Chrome 访问 chrome://inspect 就能看到这个 WebView，
@@ -34,6 +43,86 @@ struct Index {
     // 系统分享面板要 UIAbility 上下文（见 DavBridge.shareFile）
     this.dav.setContext(getContext(this) as common.UIAbilityContext);
     this.measureInsets();
+    this.watchHandedness();
+  }
+
+  aboutToDisappear(): void {
+    // 页面销毁就取消订阅，别为已经不在的页面继续唤醒动作感知
+    try {
+      if (this.holdingBound) motion.off('holdingHandChanged');
+    } catch (err) {
+      const e = err as BusinessError;
+      console.warn(`[DoNote] 握持手退订失败 code=${e.code} ${e.message}`);
+    }
+    try {
+      if (this.operatingBound) motion.off('operatingHandChanged');
+    } catch (err) {
+      const e = err as BusinessError;
+      console.warn(`[DoNote] 操作手退订失败 code=${e.code} ${e.message}`);
+    }
+  }
+
+  /**
+   * 左右手识别（系统动作感知）。
+   *
+   * 订阅两个事件：握持手（holdingHandChanged，API 20+）和操作手（operatingHandChanged，API 15+）。
+   * 合成规则：单手握持以握持手为准；双手 / 未握持时退回最近一次操作手；都未知就是 unknown。
+   * 设备不支持（801）、权限被拒（201）都只记日志 —— 网页「自动」会落回右手，手动选择永远优先。
+   */
+  private watchHandedness(): void {
+    try {
+      motion.on('holdingHandChanged', (status: motion.HoldingHandStatus) => {
+        if (status === motion.HoldingHandStatus.LEFT_HAND_HELD) this.holdingSide = 'left';
+        else if (status === motion.HoldingHandStatus.RIGHT_HAND_HELD) this.holdingSide = 'right';
+        else if (status === motion.HoldingHandStatus.NOT_HELD || status === motion.HoldingHandStatus.BOTH_HANDS_HELD) {
+          this.holdingSide = '';
+        }
+        this.resolveHand();
+      });
+      this.holdingBound = true;
+    } catch (err) {
+      const e = err as BusinessError;
+      console.warn(`[DoNote] 握持手订阅失败 code=${e.code} ${e.message}`);
+    }
+
+    try {
+      motion.on('operatingHandChanged', (status: motion.OperatingHandStatus) => {
+        this.operatingSide = this.sideOfOperating(status);
+        this.resolveHand();
+      });
+      this.operatingBound = true;
+      // 最近一次操作手可能产生在本次启动之前，先取一次做初值
+      const recent = motion.getRecentOperatingHandStatus();
+      if (recent !== motion.OperatingHandStatus.UNKNOWN_STATUS) {
+        this.operatingSide = this.sideOfOperating(recent);
+        this.resolveHand();
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      console.warn(`[DoNote] 操作手订阅失败 code=${e.code} ${e.message}`);
+    }
+  }
+
+  private sideOfOperating(status: motion.OperatingHandStatus): string {
+    if (status === motion.OperatingHandStatus.LEFT_HAND_OPERATED) return 'left';
+    if (status === motion.OperatingHandStatus.RIGHT_HAND_OPERATED) return 'right';
+    return '';
+  }
+
+  private resolveHand(): void {
+    const next = this.holdingSide || this.operatingSide || 'unknown';
+    if (next === this.lastHand) return;
+    this.lastHand = next;
+    this.pushHand();
+  }
+
+  /** 把识别结果推给网页（存储/store 在 window.__donoteHand 里接） */
+  private pushHand(): void {
+    const js = `window.__donoteHand && window.__donoteHand('${this.lastHand}')`;
+    this.controller.runJavaScript(js).catch((err: Error) => {
+      // 页面脚本还没就绪时会失败，onPageEnd 会补推一次
+      console.warn(`[DoNote] 左右手注入失败: ${err.message}`);
+    });
   }
 
   /**
@@ -86,6 +175,9 @@ struct Index {
    */
   onBackPress(): boolean {
     if (!this.dav.isRootPage()) {
+      // 这一下退的是页面不是退出：把退出确认的清零，免得从详情页回来后
+      // 带着之前的计时，一下就把应用退了
+      this.lastBackAt = 0;
       this.controller
         .runJavaScript('window.__donoteBack && window.__donoteBack()')
         .catch((err: Error) => {
@@ -124,11 +216,14 @@ struct Index {
         .javaScriptProxy({
           object: this.dav,
           name: 'DoNoteNative',
-          methodList: ['davRequest', 'deviceType', 'safeInsets', 'shareFile', 'setRootPage'],
+          methodList: ['davRequest', 'deviceType', 'safeInsets', 'shareFile', 'setRootPage', 'vibrate', 'setDarkTheme'],
           controller: this.controller,
         })
-        // 首帧之后再补一次安全区（见 pushInsets 的注释）
-        .onPageEnd(() => this.pushInsets())
+        // 首帧之后再补一次安全区（见 pushInsets 的注释）；左右手结果同理补推
+        .onPageEnd(() => {
+          this.pushInsets();
+          this.pushHand();
+        })
         .width('100%')
         .height('100%')
         // 手机上没法开控制台，加载失败/脚本报错只能靠 hilog 看：过滤 "WEBERR" 即可

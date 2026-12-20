@@ -62,16 +62,68 @@ const folderText = computed(() => props.folderLabel || props.note.path_label || 
 
 <template>
   <MSwipeRow :id="note.id" :actions="swipeActions" :disabled="selecting || !swipe" @action="onSwipe">
-    <button type="button" class="m-row" :class="{ 'is-select': selecting }" @click="onClick" @pointerdown="press.down">
-      <span v-if="selecting" class="m-check" :class="{ on: picked }" />
+    <button
+      type="button"
+      class="m-row m-note-row"
+      :class="{ 'is-select': selecting, 'is-picked': picked }"
+      @click="onClick"
+      @pointerdown="press.down"
+    >
+      <span v-if="selecting" class="m-check" :class="{ on: picked }" aria-hidden="true" />
       <span class="m-row-main">
-        <span class="m-row-title">{{ note.title || '无标题笔记' }}</span>
-        <span v-if="note.excerpt" class="m-row-sub">{{ clean(note.excerpt) }}</span>
-        <span v-if="meta" class="m-row-meta">
-          {{ dateText }}
-          <template v-if="folderText"> · {{ folderText }}</template>
+        <span class="m-note-head">
+          <span class="m-row-title">{{ note.title || '无标题笔记' }}</span>
+          <span v-if="meta && dateText" class="m-row-date">{{ dateText }}</span>
         </span>
+        <span v-if="note.excerpt" class="m-row-sub">{{ clean(note.excerpt) }}</span>
+        <span v-if="meta && folderText" class="m-row-folder">{{ folderText }}</span>
       </span>
     </button>
   </MSwipeRow>
 </template>
+
+<style scoped>
+.m-note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+.m-row-main {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.m-note-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.m-note-head .m-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.m-row-date {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  opacity: 0.8;
+}
+.m-row-sub {
+  display: -webkit-box;
+  margin-top: 4px;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.m-row-folder {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+</style>

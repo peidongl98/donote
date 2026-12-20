@@ -14,6 +14,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { createLatest } from '@/utils/latest';
 import { DavError, containerDirOf, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
@@ -166,12 +167,15 @@ function onRowClick(row: SidebarRow): void {
   if (row.kind === 'folder') toggle(row.folder.id);
 }
 
+const loadLatest = createLatest();
 async function load(): Promise<void> {
+  const token = loadLatest.begin();
   try {
     const [folderList, noteList] = await Promise.all([
       foldersApi.list(),
       notesApi.list({ limit: 100_000 }),
     ]);
+    if (!loadLatest.isLatest(token)) return;
     folders.value = folderList.items;
     notes.value = noteList.items;
   } catch {

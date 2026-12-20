@@ -371,7 +371,19 @@ export class LocalAdapter implements StorageAdapter {
     try {
       const data = await toBytes(content);
       await this.backend.writeBytes(path, data);
-      return { etag: String(Date.now()), mtime: Date.now() };
+      /*
+       * 返回落盘后的真实 mtime（而不是另一声 Date.now()）：
+       * 摘要缓存按「路径 + mtime」匹配列表条目，若这里比文件实际 mtime 晚几毫秒，
+       * 改名/保存后那一行的摘要就会因为对不上而消失，直到下次重读正文才回来。
+       */
+      let mtime = Date.now();
+      try {
+        const stat = await this.backend.stat(path);
+        if (stat) mtime = stat.mtime;
+      } catch {
+        // 取不到 stat 就退回当前时间，不影响写入成功
+      }
+      return { etag: String(mtime), mtime };
     } catch (error) {
       mapError(error);
     }

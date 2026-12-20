@@ -5,12 +5,16 @@ import {
   type RouteRecordRaw,
 } from 'vue-router';
 import { useWebdavStore } from '@/stores/webdav';
-import { installBackBridge } from '@/mobile/back';
+import { installBackBridge, syncRouteBackState } from '@/mobile/back';
 
 declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean;
     guestOnly?: boolean;
+    /** 移动端底部 Tab 的 key（根级 Tab 页才有） */
+    mTab?: string;
+    /** 移动端全屏页（阅读 / 编辑 / 回收站）：不显示底部 Tab 栏 */
+    mFull?: boolean;
   }
 }
 
@@ -147,16 +151,13 @@ export const router = createRouter({
 });
 
 /**
- * 把「现在停在根级 Tab 页没有」告诉鸿蒙壳。
+ * 换页时把「现在能不能返回」同步给壳与边缘侧滑手势（见 mobile/back.ts）。
  *
- * 根级（笔记/文件夹/搜索/我的）侧滑按系统规范退到桌面；其余页面侧滑一律
- * 回上一页，由 mobile/back.ts 统一处理，原生不再自己判断历史栈。
- * DoNoteNative 只在鸿蒙壳里存在，浏览器和 Tauri 下是 undefined。
+ * 根级 Tab 页（笔记 / 文件夹 / 搜索 / 我的）默认退到桌面；全屏页、嵌套文件夹、
+ * 开着抽屉时由网页自己退。鸿蒙壳的 onBackPress 与安卓壳的返回回调都按这里给的状态分流。
  */
 router.afterEach((to) => {
-  const native = (window as unknown as { DoNoteNative?: { setRootPage?: (root: boolean) => void } })
-    .DoNoteNative;
-  native?.setRootPage?.(!!to.meta.mTab);
+  syncRouteBackState(to.meta, typeof to.name === 'string' ? to.name : undefined);
 });
 
 installBackBridge(router);

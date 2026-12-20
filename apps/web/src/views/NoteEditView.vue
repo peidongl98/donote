@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { FolderDTO, NoteDTO } from '@donote/shared';
 import { DavError, containerDirOf, decodeId, encodeId, foldersApi, notesApi, pageDirOf } from '@/storage/notes';
+import { lookupTitle } from '@/utils/note-title';
 import { uploadAttachment } from '@/services/attachments';
 import { pickImage } from '@/services/pick-image';
 import { useEditingStore } from '@/stores/editing';
@@ -313,13 +314,13 @@ async function loadBacklinks(): Promise<void> {
  * 新笔记建在**这篇所在的目录**，跟它摆在一起，而不是丢到根上。
  */
 async function ensureNote(name: string): Promise<string | null> {
-  const existing = titleIndex.value[name];
+  const existing = lookupTitle(titleIndex.value, name);
   if (existing) return existing;
   const dir = containerDirOf(decodeId(noteId.value));
   try {
     const res = await notesApi.create({ title: name, folder_id: dir ? encodeId(dir) : null });
     await loadTitleIndex(); // 立刻重建索引，让正文里那条链接当场变蓝
-    ui.toast(`已创建「${name}」`);
+    ui.toast(`已创建「${res.note.title}」`);
     return res.note.id;
   } catch {
     ui.toast('创建失败，请稍后重试');
@@ -327,9 +328,9 @@ async function ensureNote(name: string): Promise<string | null> {
   }
 }
 
-async function openWikilink(name: string, exists: boolean): Promise<void> {
+async function openWikilink(name: string): Promise<void> {
   // 换笔记时落盘由路由 watcher 负责（这里不重复一次）
-  const id = exists ? (titleIndex.value[name] ?? null) : await ensureNote(name);
+  const id = lookupTitle(titleIndex.value, name) ?? (await ensureNote(name));
   if (id) await router.push(`/notes/${id}`);
 }
 
@@ -402,11 +403,14 @@ async function save(): Promise<void> {
   saving = true;
   status.value = 'saving';
   const idBefore = noteId.value;
+  const sentTitle = title.value;
   const payload = { title: title.value.trim() || '无标题笔记', content: content.value };
   try {
     const res = await notesApi.update(noteId.value, payload);
     if (res.note) {
       note.value = res.note;
+      // 标题里不可用作文件名的字符 / 查重后缀会改掉落盘标题：输入框跟着显示最终标题
+      if (title.value === sentTitle && res.note.title !== title.value) title.value = res.note.title;
       // 标题改了会连带把文件改名，路由要跟上新的 id
       if (res.note.id !== noteId.value) {
         noteId.value = res.note.id;

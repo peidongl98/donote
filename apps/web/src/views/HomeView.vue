@@ -7,6 +7,7 @@ import { useSelectionStore } from '@/stores/selection';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { flattenFolders } from '@/utils/folder-tree';
+import { createLatest } from '@/utils/latest';
 import { useLongPress } from '@/utils/long-press';
 import AppHeader from '@/components/AppHeader.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
@@ -112,19 +113,23 @@ const folderNames = computed<Record<string, string>>(() =>
   Object.fromEntries(folders.value.map((f) => [f.id, f.name])),
 );
 
+const listLatest = createLatest();
 async function load(): Promise<void> {
+  const token = listLatest.begin();
   loading.value = true;
   try {
     const res = await notesApi.list({
       q: keyword.value.trim() || undefined,
       tag: activeTag.value || undefined,
     });
+    // 连续输入搜索词 / 删除后重载可能并发，只认最后一次的结果
+    if (!listLatest.isLatest(token)) return;
     notes.value = res.items;
     total.value = res.total;
   } catch {
-    ui.toast('笔记加载失败，请检查网络');
+    if (listLatest.isLatest(token)) ui.toast('笔记加载失败，请检查网络');
   } finally {
-    loading.value = false;
+    if (listLatest.isLatest(token)) loading.value = false;
   }
 }
 
@@ -142,9 +147,13 @@ async function hydrate(): Promise<void> {
   }
 }
 
+const foldersLatest = createLatest();
 async function loadFolders(): Promise<void> {
+  const token = foldersLatest.begin();
   try {
-    folders.value = (await foldersApi.list()).items;
+    const res = await foldersApi.list();
+    if (!foldersLatest.isLatest(token)) return;
+    folders.value = res.items;
   } catch {
     // 文件夹拉取失败不影响笔记列表展示
   }

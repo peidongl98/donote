@@ -1,11 +1,11 @@
 {
-  "version": "0.4.23",
-  "notes": "删除改为即时响应\n\n- 点击删除后，条目立刻从列表消失，并提示「已移入回收站」；网盘上的写入、删除原文、移动附件等操作在后台依次完成。\n- 后台处理完成后自动对齐列表；如果失败，条目自动回到列表，并提示失败原因。\n- 覆盖桌面端右键菜单、侧栏、批量操作、回收站、编辑页，以及移动端笔记列表、文件夹页、搜索、回收站和编辑页。",
-  "pub_date": "2026-12-19T07:35:30Z",
+  "version": "0.4.24",
+  "notes": "移动端侧滑返回、文件夹与页面显示对齐桌面、双链补全弹层可滚动\n\n- 新增边缘侧滑返回：阅读页、编辑页、回收站、嵌套文件夹都能跟手侧滑逐级退回（左手模式自动镜像）；与系统返回键、顶栏返回箭头走同一套返回逻辑。\n- 重做文件夹路径条；移动端文件夹页与桌面端统一：有 index.md 的目录按页面（笔记）展示，点击直接打开该页面，子页面与子文件夹在下层嵌套查看。\n- [[笔记名]] 补全弹层不再被屏幕底部截断：空间不足自动翻到光标上方，可上下滑动看全候选，键盘上下选择自动滚入可见（桌面与移动端一致）。\n- 修复删除、彻底删除、恢复后列表偶发不刷新，以及改名、恢复后摘要变空的问题；并发加载只认最后一次结果。\n- 修复编辑器「链接到笔记」继续输入查询词时补全菜单消失、写入多余括号的问题。\n- 离线补全：图片等附件离线也能插入（本地缓存、联网后后台补传）；本地目录模式下删除笔记不再报「移动失败」，附件随原文一起进回收站；离线打开尚未缓存的笔记改为明确占位并可重试。\n- 隐藏 id 改为 UUIDv7；鸿蒙状态栏配色跟随应用主题；移动端设计 v2（分组卡片、底部操作条、分享面板、多选图标条、FAB 展开等）三端落地。",
+  "pub_date": "2026-12-20T00:00:17Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHRvTjBkMFZucUNwbFBaUS9nVnQwYnFwZ0VFVktKdmhBdm1uR0tHQXRPdTMrYzM2QzVDdWMrR1N1Rk5iMmhYWFdFYXhMbVE5cEhDbmJCQVRTVWd3ZmdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjY1NzI5CWZpbGU6RG9Ob3RlXzAuNC4yM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjIzCkNGelFyekdrN1ovV1JNVU1VQnA1NUlDZmVHdC9HbitYakVtdVFnL3JILzYwL0c0TmY4c1VETGEvOG43TkJMUXFCbzE5ZStjYnZRclFLN0xQMUc5TENnPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.23-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGtFamo5d3UxdzViYVR2RkdHTWt1SkYrV0Jad25JNmNmcVloUFpXRUx1Z1dkS1RlUkt5dVFCdTFBSFRkakI1czZwZEJCWWxsU3Y5ZVZjR2RjbXBmZlFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzI0ODE2CWZpbGU6RG9Ob3RlXzAuNC4yNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjI0CnBicXNmY3F4bGFERURRVHBuR0RkN0d1OFk4eFdTVFkyRmRwREwvMUd4NUl1THFzTlp4Q3ZGWmJqSUtGenlZZXcxaDdNdHJIOFpVb2ZTNEpZU3B6eEF3PT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.24-win-x64.exe"
     }
   }
 }

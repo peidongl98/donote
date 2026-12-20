@@ -45,6 +45,14 @@
           ],
           "when": "inuse"
         }
+      },
+      {
+        // 左右手识别（握持手 / 操作手）走系统动作感知，system_grant 安装即授予
+        "name": "ohos.permission.DETECT_GESTURE"
+      },
+      {
+        // 触感反馈（长按、选择、删除时轻震一下），system_grant 安装即授予
+        "name": "ohos.permission.VIBRATE"
       }
     ]
   }

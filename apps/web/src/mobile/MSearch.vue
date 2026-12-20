@@ -10,12 +10,14 @@ import { onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
 import { decodeId, notesApi } from '@/storage/notes';
+import { createLatest } from '@/utils/latest';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { runOptimistic } from '@/services/optimistic';
 import { clearBackHandler, setBackHandler } from './back';
 import MNoteRow from './MNoteRow.vue';
 import MNoteActions from './MNoteActions.vue';
+import MSharePanel from './MSharePanel.vue';
 
 const router = useRouter();
 const ui = useUiStore();
@@ -25,23 +27,29 @@ const rows = ref<NoteSummaryDTO[]>([]);
 const loading = ref(false);
 const input = ref<HTMLInputElement | null>(null);
 const menuNote = ref<NoteSummaryDTO | null>(null);
+const shareNote = ref<NoteSummaryDTO | null>(null);
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+const searchLatest = createLatest();
 async function run(quiet = false): Promise<void> {
+  const token = searchLatest.begin();
   const q = keyword.value.trim();
   if (!q) {
     rows.value = [];
+    loading.value = false;
     return;
   }
   if (!quiet) loading.value = true;
   try {
     const res = await notesApi.list({ q });
+    // 连续输入时旧关键词的慢结果直接丢弃，别盖回新关键词的结果
+    if (!searchLatest.isLatest(token)) return;
     rows.value = res.items;
   } catch {
-    rows.value = [];
+    if (searchLatest.isLatest(token)) rows.value = [];
   } finally {
-    loading.value = false;
+    if (searchLatest.isLatest(token)) loading.value = false;
   }
 }
 
@@ -50,14 +58,23 @@ watch(keyword, () => {
   timer = setTimeout(run, 260);
 });
 
-/* 返回键先把长按菜单收掉，再交给壳退页面 */
+/* 返回键先把分享面板 / 长按菜单收掉，再交给壳退页面 */
 function onSystemBack(): void {
+  if (shareNote.value) {
+    shareNote.value = null;
+    return;
+  }
   menuNote.value = null;
 }
 
-watch(menuNote, (note) => {
-  setBackHandler(note ? onSystemBack : null);
+watch([menuNote, shareNote], ([note, share]) => {
+  setBackHandler(note || share ? onSystemBack : null);
 });
+
+function openShare(note: NoteSummaryDTO | null): void {
+  if (!note) return;
+  shareNote.value = note;
+}
 
 function quickDelete(note: NoteSummaryDTO): void {
   runOptimistic({
@@ -113,15 +130,16 @@ onUnmounted(() => clearBackHandler(onSystemBack));
         <strong>没有匹配</strong>
         换个关键词试试。
       </div>
-      <MNoteRow
-        v-for="note in rows"
-        v-else
-        :key="note.id"
-        :note="note"
-        @open="router.push(`/m/note/${note.id}`)"
-        @menu="menuNote = $event"
-        @remove="quickDelete"
-      />
+      <div v-else class="m-card">
+        <MNoteRow
+          v-for="note in rows"
+          :key="note.id"
+          :note="note"
+          @open="router.push(`/m/note/${note.id}`)"
+          @menu="menuNote = $event"
+          @remove="quickDelete"
+        />
+      </div>
     </div>
 
     <MNoteActions
@@ -129,6 +147,13 @@ onUnmounted(() => clearBackHandler(onSystemBack));
       :allow-select="false"
       @close="menuNote = null"
       @done="run"
+      @share="openShare"
+    />
+    <MSharePanel
+      :open="shareNote !== null"
+      :note-id="shareNote?.id ?? ''"
+      :title="shareNote?.title"
+      @close="shareNote = null"
     />
   </div>
 </template>

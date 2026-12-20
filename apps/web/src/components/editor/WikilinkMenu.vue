@@ -12,14 +12,18 @@
  *
  * 落盘只插 `[[名字]]` 这五个字符的原文，不插路径 —— 笔记改名 / 搬家后引用不失效（见 storage/notes.ts）。
  *
+ * 定位：按光标上下可用空间决定向下还是向上翻，高度取 `min(320, 可用空间)`，
+ * 整块永远落在视口内（四周留 8px 边距）；候选多于高度时列表可滚、键盘选中项自动滚入可见区。
+ *
  * 键位：↑↓ 选，回车 / Tab 选中，Esc 关闭。菜单开着时这几个键在**捕获阶段**拦下来，
  * 否则会被 ProseMirror 的 keymap 先吃掉（回车会变成换行）。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import type { Editor } from '@milkdown/kit/core';
 import type { EditorView } from '@milkdown/kit/prose/view';
 import { editorViewCtx } from '@milkdown/kit/core';
 import { listenerCtx } from '@milkdown/kit/plugin/listener';
+import { lookupTitle } from '@/utils/note-title';
 
 const props = defineProps<{
   editor: Editor | null;
@@ -39,14 +43,27 @@ interface Row {
 
 const MENU_W = 240;
 const MAX_ROWS = 12;
+const MAX_H = 320;
+const MARGIN = 8;
+const GAP = 6;
+/** 菜单外框的纵向内边距 + 边框：测量内容高度时补回去 */
+const CHROME_H = 12;
 
 const open = ref(false);
 const query = ref('');
 const active = ref(0);
-const top = ref(0);
 const left = ref(0);
+const top = ref(0);
+const bottom = ref<number | null>(null);
+const width = ref(MENU_W);
+const maxHeight = ref(MAX_H);
 /** 「[[查询」在文档里的范围，选中后要整体换掉 */
 const range = ref({ from: 0, to: 0 });
+
+const menuEl = ref<HTMLElement | null>(null);
+const scrollEl = ref<HTMLElement | null>(null);
+/** 光标在视口里的位置（coordsAtPos 的结果：顶边 / 底边 / 左边） */
+let anchor: { left: number; top: number; bottom: number } | null = null;
 
 const rows = computed<Row[]>(() => {
   const q = query.value.trim();
@@ -59,9 +76,16 @@ const rows = computed<Row[]>(() => {
     .slice(0, MAX_ROWS)
     .map((title) => ({ kind: 'note' as const, title }));
   // 没有同名笔记才给「创建」——已经有那一篇时，写进去的就是链接
-  if (q && !props.titleIndex[q]) out.unshift({ kind: 'create', title: q });
+  if (q && !lookupTitle(props.titleIndex, q)) out.unshift({ kind: 'create', title: q });
   return out;
 });
+
+const menuStyle = computed<Record<string, string>>(() => ({
+  left: `${left.value}px`,
+  width: `${width.value}px`,
+  maxHeight: `${maxHeight.value}px`,
+  ...(bottom.value !== null ? { bottom: `${bottom.value}px` } : { top: `${top.value}px` }),
+}));
 
 let detach: (() => void) | null = null;
 /** 建编辑器时拿到的视图。**同步**读它，不走 editor.action（异步队列会慢一拍） */
@@ -73,7 +97,104 @@ function close(): void {
   open.value = false;
   query.value = '';
   active.value = 0;
+  bottom.value = null;
 }
+
+/** 估算菜单内容高度（还没渲染 / 测量前用）：每行 30px，行间 1px，外框 12px */
+function estimateHeight(): number {
+  return rows.value.length * 31 + CHROME_H;
+}
+
+/** 按光标位置摆菜单：下方够就向下，否则翻到上方；高度封顶并始终留在视口内 */
+function place(wantedHeight?: number): void {
+  if (!anchor) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const w = Math.min(MENU_W, Math.max(160, vw - MARGIN * 2));
+  width.value = w;
+  left.value = Math.max(MARGIN, Math.min(anchor.left, vw - w - MARGIN));
+
+  const below = vh - anchor.bottom - GAP - MARGIN;
+  const above = anchor.top - GAP - MARGIN;
+  const wanted = Math.min(MAX_H, Math.max(44, wantedHeight ?? estimateHeight()));
+  // 下方放得下完整内容就向下；放不下则挑空间更大的一侧（一样大时优先下方）
+  const down = below >= wanted || below >= above;
+  const space = Math.max(0, down ? below : above);
+  maxHeight.value = Math.max(0, Math.min(MAX_H, space));
+  if (down) {
+    top.value = anchor.bottom + GAP;
+    bottom.value = null;
+  } else {
+    bottom.value = vh - anchor.top + GAP;
+    top.value = 0;
+  }
+}
+
+/** 渲染后按真实内容高度再摆一次（触屏行高不同，估算会有偏差） */
+function refinePlace(): void {
+  if (!open.value) return;
+  const measured = scrollEl.value?.scrollHeight ?? 0;
+  place(measured > 0 ? measured + CHROME_H : undefined);
+  ensureActiveVisible();
+}
+
+/** 让当前高亮项滚进列表可见区（只滚列表，不滚整页） */
+function ensureActiveVisible(): void {
+  const el = scrollEl.value;
+  if (!el) return;
+  const item = el.querySelector<HTMLElement>(`[data-index="${active.value}"]`);
+  if (!item) return;
+  const itemTop = item.offsetTop;
+  const itemBottom = itemTop + item.offsetHeight;
+  if (itemTop < el.scrollTop) el.scrollTop = itemTop;
+  else if (itemBottom > el.scrollTop + el.clientHeight) el.scrollTop = itemBottom - el.clientHeight;
+}
+
+function measureAnchor(): boolean {
+  if (!view) return false;
+  try {
+    const coords = view.coordsAtPos(range.value.to);
+    anchor = { left: coords.left, top: coords.top, bottom: coords.bottom };
+    return true;
+  } catch {
+    anchor = null;
+    return false;
+  }
+}
+
+/** 视口尺寸 / 页面滚动变化时只重摆位置，不动列表滚动条与高亮 */
+function onViewportChange(event?: Event): void {
+  if (!open.value) return;
+  if (event && event.target instanceof Node && menuEl.value?.contains(event.target)) return;
+  if (!measureAnchor()) return;
+  place();
+  void nextTick(() => {
+    if (open.value) place(scrollEl.value?.scrollHeight ? scrollEl.value.scrollHeight + CHROME_H : undefined);
+  });
+}
+
+let listening = false;
+function listenViewport(): void {
+  if (listening) return;
+  listening = true;
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('scroll', onViewportChange, true);
+}
+function unlistenViewport(): void {
+  if (!listening) return;
+  listening = false;
+  window.removeEventListener('resize', onViewportChange);
+  window.removeEventListener('scroll', onViewportChange, true);
+}
+
+watch(open, (isOpen) => {
+  if (isOpen) listenViewport();
+  else unlistenViewport();
+});
+
+watch(active, () => {
+  if (open.value) void nextTick(ensureActiveVisible);
+});
 
 /** 从「光标前那段文字」里解析 `[[查询`；解析不到就把菜单收起来 */
 function readTrigger(): { from: number; to: number; query: string } | null {
@@ -88,6 +209,14 @@ function readTrigger(): { from: number; to: number; query: string } | null {
   const text = $from.parent.textContent.slice(0, $from.parentOffset);
   const hit = /\[\[([^[\]\n]*)$/.exec(text);
   if (!hit) return null;
+  /*
+   * 光标在一条**已经写好名字**的完整 `[[…]]` 里面（点进旧链接改字）时不弹补全：
+   * 前后至少一边有内容、且后半段以 `]]` 收尾，说明这条链接已经写完了。
+   * 刚插入的空 `[[]]`（两边都空）仍要弹菜单，否则没法接着选笔记。
+   */
+  const after = $from.parent.textContent.slice($from.parentOffset);
+  const closed = /^([^[\]]*)\]\]/.exec(after);
+  if (closed && (hit[1].trim() !== '' || closed[1].trim() !== '')) return null;
   return { from: $from.start() + hit.index, to: $from.pos, query: hit[1] };
 }
 
@@ -99,15 +228,17 @@ function sync(): void {
   }
   if (dismissedAt === hit.from) return close();
 
-  if (hit.query !== query.value) active.value = 0;
+  if (hit.query !== query.value) {
+    active.value = 0;
+    if (scrollEl.value) scrollEl.value.scrollTop = 0;
+  }
   query.value = hit.query;
   range.value = { from: hit.from, to: hit.to };
 
-  // 贴着光标下方弹（fixed 定位，不受正文 overflow 影响）
-  const coords = view!.coordsAtPos(hit.to);
-  left.value = Math.min(Math.max(coords.left, 8), window.innerWidth - MENU_W - 8);
-  top.value = Math.min(coords.bottom + 6, window.innerHeight - 8);
+  // 贴着光标定位（fixed 定位，不受正文 overflow 影响）；上下方向由可用空间决定
   open.value = true;
+  if (measureAnchor()) place();
+  void nextTick(refinePlace);
 }
 
 function confirm(row: Row | undefined): void {
@@ -118,7 +249,14 @@ function confirm(row: Row | undefined): void {
   close();
   if (!view || !name) return;
   if (hit.to < hit.from || hit.to > view.state.doc.content.size) return;
-  view.dispatch(view.state.tr.insertText(`[[${name}]]`, hit.from, hit.to));
+  /*
+   * 刚插入的空链接 `[[|]]`：光标后面已经有一对闭合括号。
+   * 只替换 `[[` 会留下多余的 `]]`（变成 `[[名字]]]]`），要连闭合括号一起换掉。
+   */
+  let end = hit.to;
+  const size = view.state.doc.content.size;
+  if (end + 2 <= size && view.state.doc.textBetween(end, end + 2) === ']]') end += 2;
+  view.dispatch(view.state.tr.insertText(`[[${name}]]`, hit.from, end));
   view.focus();
   if (row.kind === 'create') emit('create', name);
 }
@@ -190,32 +328,39 @@ function attach(editor: Editor | null): void {
 }
 
 watch(() => props.editor, attach, { immediate: true });
-onBeforeUnmount(() => detach?.());
+onBeforeUnmount(() => {
+  unlistenViewport();
+  detach?.();
+});
 </script>
 
 <template>
   <div
     v-if="open && rows.length"
+    ref="menuEl"
     class="wikilink-menu"
     role="listbox"
     aria-label="链接到笔记"
-    :style="{ top: `${top}px`, left: `${left}px`, width: `${MENU_W}px` }"
+    :style="menuStyle"
   >
-    <button
-      v-for="(row, i) in rows"
-      :key="`${row.kind}:${row.title}`"
-      type="button"
-      class="wikilink-item"
-      :class="{ 'is-active': i === active, 'is-create': row.kind === 'create' }"
-      role="option"
-      :aria-selected="i === active"
-      @mousedown.prevent
-      @mouseenter="active = i"
-      @click="confirm(row)"
-    >
-      <span class="wikilink-icon" aria-hidden="true">{{ row.kind === 'create' ? '＋' : '📄' }}</span>
-      <span class="wikilink-label">{{ row.kind === 'create' ? `创建「${row.title}」` : row.title }}</span>
-    </button>
+    <div ref="scrollEl" class="wikilink-scroll">
+      <button
+        v-for="(row, i) in rows"
+        :key="`${row.kind}:${row.title}`"
+        type="button"
+        class="wikilink-item"
+        :class="{ 'is-active': i === active, 'is-create': row.kind === 'create' }"
+        :data-index="i"
+        role="option"
+        :aria-selected="i === active"
+        @mousedown.prevent
+        @mouseenter="active = i"
+        @click="confirm(row)"
+      >
+        <span class="wikilink-icon" aria-hidden="true">{{ row.kind === 'create' ? '＋' : '📄' }}</span>
+        <span class="wikilink-label">{{ row.kind === 'create' ? `创建「${row.title}」` : row.title }}</span>
+      </button>
+    </div>
   </div>
 </template>
 
@@ -223,21 +368,45 @@ onBeforeUnmount(() => detach?.());
 .wikilink-menu {
   position: fixed;
   z-index: 16;
-  max-height: 320px;
-  overflow-y: auto;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 1px;
   padding: 5px;
   border-radius: var(--r-md);
   background: var(--surface);
   border: 1px solid var(--surface-border);
   box-shadow: var(--shadow-3);
+  overflow: hidden;
+}
+
+.wikilink-scroll {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-border) transparent;
+}
+
+.wikilink-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.wikilink-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--surface-border);
 }
 
 .wikilink-item {
   display: flex;
   align-items: center;
+  flex: none;
   gap: 7px;
   height: 30px;
   padding: 0 9px;
@@ -267,5 +436,12 @@ onBeforeUnmount(() => detach?.());
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 触屏 / 手机上候选项加高到 40px，单指好点 */
+@media (pointer: coarse), (max-width: 640px) {
+  .wikilink-item {
+    height: 40px;
+  }
 }
 </style>

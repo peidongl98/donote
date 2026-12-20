@@ -11,12 +11,17 @@ import { useRouter } from 'vue-router';
 import type { NoteSummaryDTO } from '@donote/shared';
 import { clearBackHandler, setBackHandler } from './back';
 import { decodeId, foldersApi, hydrateExcerpts, notesApi } from '@/storage/notes';
+import { createLatest } from '@/utils/latest';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
 import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
+import MInputSheet from './MInputSheet.vue';
+import MSharePanel from './MSharePanel.vue';
+import MIcon from './MIcon.vue';
+import { haptic } from './haptic';
 import MNoteRow from './MNoteRow.vue';
 import MNoteActions from './MNoteActions.vue';
 
@@ -44,14 +49,14 @@ function startSelect(): void {
   menuNote.value = null;
   selecting.value = true;
   picked.value = new Set();
-  if ('vibrate' in navigator) navigator.vibrate?.(8);
+  haptic(8);
 }
 
 function enterSelect(id: string): void {
   menuNote.value = null;
   selecting.value = true;
   picked.value = new Set([...picked.value, id]);
-  if ('vibrate' in navigator) navigator.vibrate?.(8);
+  haptic(8);
 }
 
 function toggle(note: NoteSummaryDTO): void {
@@ -72,26 +77,34 @@ function openNote(note: NoteSummaryDTO): void {
     toggle(note);
     return;
   }
+  fabOpen.value = false;
   void router.push(`/m/note/${note.id}`);
 }
 
 /* ------------------------------ 数据 ------------------------------ */
 
+const listLatest = createLatest();
 async function load(): Promise<void> {
+  const token = listLatest.begin();
   try {
     const res = await notesApi.list();
+    // 并发重取时只认最后一次：早发起、晚返回的那份旧快照不许盖回新列表
+    if (!listLatest.isLatest(token)) return;
     notes.value = res.items;
     total.value = res.total;
   } catch {
-    ui.toast('加载失败，检查网络后重试');
+    if (listLatest.isLatest(token)) ui.toast('加载失败，检查网络后重试');
   } finally {
-    loading.value = false;
+    if (listLatest.isLatest(token)) loading.value = false;
   }
 }
 
+const foldersLatest = createLatest();
 async function loadFolders(): Promise<void> {
+  const token = foldersLatest.begin();
   try {
     const res = await foldersApi.list();
+    if (!foldersLatest.isLatest(token)) return;
     folderNames.value = Object.fromEntries(res.items.map((f) => [f.id, f.name]));
   } catch {
     /* 文件夹名只是辅助信息，拿不到就不显示 */
@@ -112,12 +125,54 @@ async function hydrate(): Promise<void> {
 }
 
 async function create(): Promise<void> {
+  fabOpen.value = false;
   try {
     const res = await notesApi.create({ title: '', content: '' });
     await router.push(`/m/edit/${res.note.id}`);
   } catch {
     ui.toast('新建失败，稍后再试');
   }
+}
+
+/* ------------------------------ 悬浮新建 / 分享 ------------------------------ */
+
+const fabOpen = ref(false);
+const folderOpen = ref(false);
+const shareNote = ref<NoteSummaryDTO | null>(null);
+
+function askFolder(): void {
+  fabOpen.value = false;
+  folderOpen.value = true;
+}
+
+async function submitFolder(name: string): Promise<void> {
+  folderOpen.value = false;
+  const clean = name.trim();
+  if (!clean) return;
+  try {
+    await foldersApi.create({ name: clean });
+    await loadFolders();
+    ui.toast('已新建文件夹', 1800);
+  } catch {
+    ui.toast('新建文件夹失败');
+  }
+}
+
+function openShare(note: NoteSummaryDTO | null): void {
+  if (!note) return;
+  shareNote.value = note;
+}
+
+/** 多选「分享」：只选了一篇直接开分享面板；多篇走 ZIP（HTML / Word 二选一） */
+function sharePicked(): void {
+  if (!pickedCount.value) return;
+  if (pickedCount.value === 1) {
+    const id = pickedIds.value[0];
+    exitSelect();
+    openShare(notes.value.find((n) => n.id === id) ?? null);
+    return;
+  }
+  sheet.value = 'export';
 }
 
 /** 左滑到底直接删：进回收站，可恢复。界面先移除，网盘的读改写放后台 */
@@ -153,6 +208,10 @@ const busy = ref(false);
  * 系统返回键先关弹层 / 操作菜单，再退多选，都没有才让壳去退页面。
  */
 function onSystemBack(): void {
+  if (shareNote.value) {
+    shareNote.value = null;
+    return;
+  }
   if (menuNote.value) {
     menuNote.value = null;
     return;
@@ -161,24 +220,30 @@ function onSystemBack(): void {
     sheet.value = '';
     return;
   }
+  if (folderOpen.value) {
+    folderOpen.value = false;
+    return;
+  }
   exitSelect();
 }
 
-watch([sheet, selecting, menuNote], () => {
-  setBackHandler(sheet.value || selecting.value || menuNote.value ? onSystemBack : null);
+watch([sheet, folderOpen, selecting, menuNote, shareNote], () => {
+  const active = Boolean(
+    sheet.value || folderOpen.value || selecting.value || menuNote.value || shareNote.value,
+  );
+  setBackHandler(active ? onSystemBack : null);
 });
 
 onUnmounted(() => clearBackHandler(onSystemBack));
 
 const actionItems: SheetItem[] = [
-  { key: 'export', label: '导出为文件' },
-  { key: 'move', label: '移动到文件夹' },
-  { key: 'remove', label: '删除', danger: true },
+  { key: 'export', label: '导出为文件（ZIP）' },
+  { key: 'selectAll', label: '全选' },
 ];
 
 const exportItems: SheetItem[] = [
-  { key: 'html', label: '网页（.html）' },
-  { key: 'docx', label: 'Word（.docx）' },
+  { key: 'html', label: '网页（.html）压缩包' },
+  { key: 'docx', label: 'Word（.docx）压缩包' },
 ];
 
 const removeItems: SheetItem[] = [{ key: 'confirm', label: '移入回收站', danger: true }];
@@ -186,6 +251,11 @@ const removeItems: SheetItem[] = [{ key: 'confirm', label: '移入回收站', da
 function onAction(key: string): void {
   if (key === 'export') {
     sheet.value = 'export';
+    return;
+  }
+  if (key === 'selectAll') {
+    picked.value = new Set(notes.value.map((n) => n.id));
+    sheet.value = '';
     return;
   }
   if (key === 'move') {
@@ -296,50 +366,90 @@ function onPick(key: string): void {
       <div v-if="loading" class="m-empty">正在加载…</div>
 
       <div v-else-if="!notes.length" class="m-empty">
+        <span class="m-empty-ico" aria-hidden="true"><MIcon name="note" :size="30" /></span>
         <strong>从第一条笔记开始</strong>
-        长按任意一条可以打开菜单，左滑可直接删除。
+        点右下角加号新建；长按任意一条打开菜单，左滑可直接删除。
       </div>
 
-      <MNoteRow
-        v-for="note in notes"
-        v-else
-        :key="note.id"
-        :note="note"
-        meta
-        :folder-label="note.path_label || folderNames[note.folder_id ?? ''] || ''"
-        :selecting="selecting"
-        :picked="picked.has(note.id)"
-        @open="openNote"
-        @toggle="toggle"
-        @menu="menuNote = $event"
-        @remove="quickDelete"
-      />
+      <div v-else class="m-card m-list-card">
+        <MNoteRow
+          v-for="note in notes"
+          :key="note.id"
+          :note="note"
+          meta
+          :folder-label="note.path_label || folderNames[note.folder_id ?? ''] || ''"
+          :selecting="selecting"
+          :picked="picked.has(note.id)"
+          @open="openNote"
+          @toggle="toggle"
+          @menu="menuNote = $event"
+          @remove="quickDelete"
+        />
+      </div>
     </div>
 
-    <button v-if="!selecting" type="button" class="m-fab" aria-label="新建笔记" @click="create">
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" aria-hidden="true">
-        <path d="M12 5.5v13M5.5 12h13" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-      </svg>
-    </button>
-
-    <!-- 多选操作条：选着东西时 Tab 栏藏起来，避免误触换页 -->
-    <div v-if="selecting" class="m-batch">
-      <button type="button" :disabled="busy || !pickedCount" @click="sheet = 'actions'">
-        {{ busy ? '处理中…' : '操作' }} · {{ pickedCount }}
+    <div v-if="!selecting" class="m-fab-wrap" :class="{ 'is-open': fabOpen }">
+      <button
+        v-if="fabOpen"
+        type="button"
+        class="m-fab-pill"
+        :style="{ animationDelay: '40ms' }"
+        @click="askFolder"
+      >
+        <MIcon name="folderPlus" :size="18" />
+        新建文件夹
       </button>
-      <button type="button" @click="picked = new Set(notes.map((n) => n.id))">全选</button>
+      <button
+        v-if="fabOpen"
+        type="button"
+        class="m-fab-pill"
+        :style="{ animationDelay: '0ms' }"
+        @click="create"
+      >
+        <MIcon name="note" :size="18" />
+        新建笔记
+      </button>
+      <button
+        type="button"
+        class="m-fab"
+        aria-label="新建"
+        :aria-expanded="fabOpen"
+        @click="fabOpen = !fabOpen"
+      >
+        <MIcon name="plus" :size="26" :stroke="2" />
+      </button>
+    </div>
+
+    <!-- 多选操作条：图标 + 文字四等分（移动 / 分享 / 删除 / 更多） -->
+    <div v-if="selecting" class="m-batch">
+      <button type="button" :disabled="!pickedCount" @click="openMove">
+        <MIcon name="move" :size="20" />
+        <span>移动</span>
+      </button>
+      <button type="button" :disabled="!pickedCount" @click="sharePicked">
+        <MIcon name="share" :size="20" />
+        <span>分享</span>
+      </button>
+      <button type="button" class="is-danger" :disabled="!pickedCount" @click="sheet = 'remove'">
+        <MIcon name="delete" :size="20" />
+        <span>删除</span>
+      </button>
+      <button type="button" :disabled="busy || !pickedCount" @click="sheet = 'actions'">
+        <MIcon name="more" :size="20" />
+        <span>{{ busy ? '处理中' : '更多' }}</span>
+      </button>
     </div>
 
     <MSheet
       :open="sheet !== ''"
       :title="
         sheet === 'export'
-          ? '导出为'
+          ? '分享为压缩包'
           : sheet === 'move'
             ? '移动到'
             : sheet === 'remove'
               ? `删除所选 ${pickedCount} 篇？`
-              : '对这些笔记'
+              : '更多操作'
       "
       :items="
         sheet === 'export' ? exportItems : sheet === 'move' ? moveItems : sheet === 'remove' ? removeItems : actionItems
@@ -348,11 +458,28 @@ function onPick(key: string): void {
       @close="sheet = ''"
     />
 
+    <MInputSheet
+      :open="folderOpen"
+      title="新建文件夹"
+      placeholder="文件夹名称"
+      confirm-label="创建"
+      @submit="submitFolder"
+      @close="folderOpen = false"
+    />
+
+    <MSharePanel
+      :open="shareNote !== null"
+      :note-id="shareNote?.id ?? ''"
+      :title="shareNote?.title"
+      @close="shareNote = null"
+    />
+
     <MNoteActions
       :note="menuNote"
       @close="menuNote = null"
       @done="load"
       @select="enterSelect"
+      @share="openShare"
     />
   </div>
 </template>
@@ -367,9 +494,12 @@ function onPick(key: string): void {
 }
 
 .count {
-  padding: 12px var(--m-pad) 8px;
-  font-size: var(--m-fs-meta);
+  padding: 10px calc(var(--m-pad) + 4px) 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .m-batch {
@@ -379,31 +509,40 @@ function onPick(key: string): void {
   /* 贴在 Tab 栏上沿：Tab 栏保留，用户随时能换页，操作条不吞掉导航 */
   bottom: calc(var(--m-tabbar) + var(--safe-bottom, 0px));
   z-index: 8;
-  display: flex;
-  gap: 10px;
-  padding: 10px var(--m-pad);
-  background: color-mix(in srgb, var(--bg, var(--surface)) 94%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--surface-border) 55%, transparent);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px 10px calc(6px + var(--safe-bottom, 0px) * 0);
+  background: color-mix(in srgb, var(--bg, var(--surface)) 97%, transparent);
+  border-top: 1px solid var(--m-card-line);
 }
 
 .m-batch button {
-  flex: 1 1 0;
-  height: 46px;
-  border-radius: 14px;
-  font-size: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 52px;
+  border-radius: 12px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--text-2);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
+}
+
+.m-batch button:active {
+  transform: scale(0.94);
   background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--surface-border) 70%, transparent);
 }
 
 .m-batch button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
 }
 
-.m-batch button:first-child {
-  color: var(--on-accent, #fff);
-  background: var(--accent);
-  border-color: transparent;
+.m-batch button.is-danger {
+  color: var(--danger, #e5484d);
 }
 </style>

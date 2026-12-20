@@ -84,6 +84,12 @@
         } catch (e) {
           root.setAttribute('data-sidebar', 'closed');
         }
+        try {
+          // 左手模式提前套上，避免首帧新建按钮先闪在右边再跳到左边（自动识别要等壳回调）
+          if (localStorage.getItem('donote.mobile.handedness') === 'left') root.classList.add('is-lefty');
+        } catch (e) {
+          /* 读不到就按默认右手，主脚本里 store 会再套一次 */
+        }
         var cores = navigator.hardwareConcurrency || 8;
         var memory = navigator.deviceMemory || 8;
         if (cores <= 4 || memory <= 4) {

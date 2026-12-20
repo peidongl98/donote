@@ -1,8 +1,19 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it';
 import { computed } from 'vue';
+import { lookupTitle } from '@/utils/note-title';
 
-const props = defineProps<{ source: string; empty?: string }>();
+const props = defineProps<{
+  source: string;
+  empty?: string;
+  /** 笔记名 → 笔记 id：决定 `[[…]]` 是蓝色可点还是红色缺失 */
+  titleIndex?: Record<string, string>;
+}>();
+
+const emit = defineEmits<{
+  /** 点开了 `[[…]]`。`exists` 为 false 时由上层决定要不要建出来 */
+  'open-wikilink': [name: string, exists: boolean];
+}>();
 
 // html: false —— 不允许原始 HTML 穿透，避免把笔记内容变成 XSS 载体
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
@@ -12,11 +23,71 @@ const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
 md.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
 md.renderer.rules.table_close = () => '</table></div>';
 
-const html = computed(() => (props.source.trim() ? md.render(props.source) : ''));
+/** 当前这次渲染用的存在性判断（由 html computed 在 render 前换掉） */
+let existsNow: (name: string) => boolean = () => false;
+
+/*
+ * 读出视图同样把 `[[名字]]` 渲染成链接（和编辑器里同一套语法）：
+ * 命中笔记 → 蓝色可点；没命中 → 红色虚下划线。
+ * 做成 markdown-it 行内规则而不是事后正则替换，代码块 / 行内代码里的 `[[…]]` 才不会被误伤。
+ * 反斜杠可选：磁盘原文可能是序列化器转义过的 `\[\[名字]]`。
+ */
+md.inline.ruler.before('escape', 'wikilink', (state, silent) => {
+  const start = state.pos;
+  const src = state.src;
+  const ch = src.charCodeAt(start);
+  if (ch !== 0x5b && ch !== 0x5c) return false;
+  const hit = /^(?:\\?\[){2}([^[\]\n]+)(?:\\?\]){2}/.exec(src.slice(start, state.posMax));
+  if (!hit) return false;
+  const name = hit[1].trim();
+  if (!name) return false;
+  if (!silent) {
+    const token = state.push('wikilink', '', 0);
+    token.content = name;
+  }
+  state.pos = start + hit[0].length;
+  return true;
+});
+
+md.renderer.rules.wikilink = (tokens, idx) => {
+  const token = tokens[idx];
+  const name = token.content;
+  const cls = [existsNow(name) ? 'md-wikilink' : 'md-wikilink is-missing'];
+  if (token.meta?.block) cls.push('is-block');
+  const esc = md.utils.escapeHtml(name);
+  return `<a class="${cls.join(' ')}" href="#" data-wikilink="${esc}" role="link">${esc}</a>`;
+};
+
+// 整段只有一个 `[[名字]]` → 标记成页面块（和编辑器同一判据）
+md.core.ruler.push('wikilink_block', (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i += 1) {
+    if (tokens[i].type !== 'paragraph_open') continue;
+    const inline = tokens[i + 1];
+    if (inline?.type !== 'inline' || inline.children?.length !== 1) continue;
+    const child = inline.children[0];
+    if (child.type === 'wikilink') child.meta = { ...(child.meta as object | null), block: true };
+  }
+});
+
+function onClick(event: MouseEvent): void {
+  const el = (event.target as HTMLElement | null)?.closest?.('a.md-wikilink') as HTMLElement | null;
+  if (!el) return;
+  event.preventDefault();
+  const name = el.dataset.wikilink ?? '';
+  if (!name) return;
+  emit('open-wikilink', name, !el.classList.contains('is-missing'));
+}
+
+const html = computed(() => {
+  if (!props.source.trim()) return '';
+  existsNow = (name) => lookupTitle(props.titleIndex ?? {}, name) !== null;
+  return md.render(props.source);
+});
 </script>
 
 <template>
-  <div v-if="html" class="md" v-html="html" />
+  <div v-if="html" class="md" v-html="html" @click="onClick" />
   <p v-else class="md-empty">{{ empty ?? '还没有内容' }}</p>
 </template>
 
@@ -61,6 +132,57 @@ const html = computed(() => (props.source.trim() ? md.render(props.source) : '')
   color: var(--accent);
   text-decoration: none;
   border-bottom: 1px solid var(--accent-ring);
+}
+
+/* `[[…]]` 行内链接：和编辑器里同一种蓝色底 */
+.md :deep(a.md-wikilink) {
+  padding: 0 2px;
+  border-radius: 4px;
+  border-bottom: none;
+  background: var(--accent-soft);
+  cursor: pointer;
+}
+
+.md :deep(a.md-wikilink.is-missing) {
+  color: var(--danger);
+  background: var(--danger-soft);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+/* 独占一段的 `[[…]]`：页面块，图标 + 整行可点，对齐编辑器里的样子 */
+.md :deep(a.md-wikilink.is-block) {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  padding: 0.4em 0.7em;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  transition: background-color var(--dur-fast) var(--ease-smooth);
+}
+
+.md :deep(a.md-wikilink.is-block:hover) {
+  background: var(--accent-soft);
+}
+
+.md :deep(a.md-wikilink.is-block::before) {
+  content: '';
+  flex: none;
+  width: 17px;
+  height: 17px;
+  background-color: currentColor;
+  opacity: 0.7;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3h7.2L19 7.8V21H7Z' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M15 3v5h4' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3h7.2L19 7.8V21H7Z' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M15 3v5h4' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+.md :deep(a.md-wikilink.is-block.is-missing) {
+  color: var(--danger);
+  background: transparent;
+  text-decoration: none;
 }
 
 /*

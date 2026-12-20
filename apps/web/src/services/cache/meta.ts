@@ -33,6 +33,16 @@ export function noteFile(rel: string): string {
   return `notes/${rel}`;
 }
 
+/** 附件（二进制）落盘的位置：`工作/周报.assets/a.png` → `attachments/工作/周报.assets/a.png` */
+export function binaryFile(rel: string): string {
+  return `attachments/${rel}`;
+}
+
+/** 本地已知的附件（二进制）：随目录列表 / 离线插入一起进索引，图片列表与去重不必每次问云端 */
+export interface AttachmentRow {
+  mtime: number;
+}
+
 export interface NoteRow {
   title: string;
   /** 所在文件夹的相对路径，根目录为空串 */
@@ -43,6 +53,17 @@ export interface NoteRow {
   cached: boolean;
   /** 有本地改动还没推上云 */
   dirty: boolean;
+  /** 第一次本地改动前云端那一版的指纹 / 时间：冲突检测的基线（没有就退回 etag/mtime） */
+  baseEtag?: string;
+  baseMtime?: number;
+  /**
+   * 最近一次已知「云端那一版」的修改时间（服务端 mtime；自己刚推送成功时记推送完成时刻）。
+   *
+   * 和 `mtime`（本地内容时刻，给列表排序 / 摘要缓存键用）分开：推送要排队（坚果云 3.2 秒一个请求），
+   * 本地改完可能好几秒后才真正上云，那时云端 mtime 已经晚于本地时刻。若拿本地时刻当冲突基线，
+   * 自己推上去的那版会在下一次保存时被误判成「别人改过」→ 白生一个冲突副本。
+   */
+  remoteMtime?: number;
 }
 
 export interface CacheMeta {
@@ -51,10 +72,12 @@ export interface CacheMeta {
   root: string;
   updatedAt: number;
   notes: Record<string, NoteRow>;
+  /** 本地已知的附件（已缓存或待补传），按相对路径索引 */
+  attachments: Record<string, AttachmentRow>;
 }
 
 export function emptyMeta(root: string): CacheMeta {
-  return { version: META_VERSION, root, updatedAt: 0, notes: {} };
+  return { version: META_VERSION, root, updatedAt: 0, notes: {}, attachments: {} };
 }
 
 /** 读 meta。文件缺失、损坏、版本对不上、或同步根换了，一律当作「没有缓存」。 */
@@ -66,11 +89,22 @@ export async function loadMeta(store: CacheStore, root: string): Promise<CacheMe
     if (parsed.version !== META_VERSION || parsed.root !== root || !parsed.notes) {
       return emptyMeta(root);
     }
+    const attachments: Record<string, { mtime: number }> = {};
+    if (parsed.attachments && typeof parsed.attachments === 'object') {
+      for (const [rel, row] of Object.entries(parsed.attachments as Record<string, unknown>)) {
+        if (row && typeof row === 'object') {
+          const mtime = (row as { mtime?: unknown }).mtime;
+          attachments[rel] = { mtime: typeof mtime === 'number' && Number.isFinite(mtime) ? mtime : 0 };
+        }
+      }
+    }
     return {
       version: META_VERSION,
       root,
       updatedAt: parsed.updatedAt ?? 0,
       notes: parsed.notes,
+      // 旧版 meta.json 没有这一项：按空表处理，不丢已有笔记索引
+      attachments,
     };
   } catch {
     return emptyMeta(root);

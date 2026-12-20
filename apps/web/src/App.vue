@@ -35,13 +35,15 @@ watch(() => route.fullPath, () => {
 const showShell = computed(() => route.meta.requiresAuth === true && !mobile);
 
 /**
- * 回收站自动清理的**启动检查**：侧栏一出现（也就是连上之后）跑一次。
- * 用 watch 而不是 onMounted：启动瞬间还没连上，showShell 是 false；
- * 连上之后它才翻成 true，那一刻才是真正的「应用启动」。
- * 另一个触发点在 TrashView（打开回收站时），两边共用一个 60 秒节流。
+ * 回收站自动清理的**启动检查**：连上并进入主界面时跑一次。
+ * 用 watch 而不是 onMounted：启动瞬间还没连上，条件是false；
+ * 连上之后才翻成 true，那一刻才是真正的「应用启动」。
+ * 桌面看侧栏是否出现；移动端没有侧栏，看当前路由是不是需要登录的页面。
+ * 另一个触发点在回收站页（打开回收站时），两边共用一个 60 秒节流。
  */
+const shellReady = computed(() => (mobile ? route.meta.requiresAuth === true : showShell.value));
 watch(
-  () => showShell.value,
+  shellReady,
   (on) => {
     if (on) void runTrashAutoClean();
   },

@@ -43,17 +43,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** 服务端 mtime 只到秒、本地给的是毫秒，同一秒里分不出先后 */
-function sameSecond(a: number, b: number): boolean {
-  return a !== 0 && b !== 0 && Math.floor(a / 1000) === Math.floor(b / 1000);
-}
-
 export class BackgroundWork {
   private lastActivity = Date.now();
   private nextAllowed = 0;
   private lastProbe = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  private again = false;
   private stopped = false;
 
   constructor(
@@ -69,7 +65,20 @@ export class BackgroundWork {
     for (const type of ['pointerdown', 'keydown', 'wheel'] as const) {
       window.addEventListener(type, touch, { passive: true });
     }
+    this.cache.setWake(() => this.wake());
     this.timer = setInterval(() => void this.tick(), TICK_MS);
+    // 启动后马上把上次没发完的用户操作（出站队列 / dirty）补上
+    void this.tick(true);
+  }
+
+  /** 用户刚做了操作（入站队列有变化）：优先处理，不等空闲 */
+  private wake(): void {
+    if (this.stopped) return;
+    if (this.busy) {
+      this.again = true;
+      return;
+    }
+    void this.tick(true);
   }
 
   stop(): void {
@@ -83,44 +92,55 @@ export class BackgroundWork {
     this.lastActivity = Date.now();
   }
 
-  private busyNow(): boolean {
-    return (
-      this.busy ||
-      this.stopped ||
-      inBackoff() ||
-      Date.now() < this.nextAllowed ||
-      Date.now() - this.lastActivity < IDLE_MS
-    );
-  }
-
-  private async tick(): Promise<void> {
+  /**
+   * 一轮同步。urgent = 用户刚操作过：先补发用户的结构变更与正文，再考虑后台预拉取。
+   *
+   * 优先级：用户出站队列（FIFO）→ 用户 dirty 正文 → 空闲时才做后台预拉取。
+   * 出站队列没清空之前不推 dirty 正文：改名前得先让云端把文件搬到新路径，否则正文会写到旧路径。
+   */
+  private async tick(urgent = false): Promise<void> {
     if (this.busy || this.stopped || inBackoff()) return;
 
-    /*
-     * 离线时既不推也不拉，只定期探一次。
-     *
-     * 离线标记只由「一次成功的请求」清掉，而网络恢复没有可靠事件可依赖（部分 WebView
-     * 不派发 online）。不探的话这个循环会一直空转：网回来了，那几篇改动也不会自己推上去，
-     * 非得用户切一次页或点「立即同步」才动 —— 那就不叫离线优先了。
-     * 60 秒一次 PROPFIND，半小时 30 次，占免费额度 5%。
-     */
     if (this.cache.isOffline()) {
-      if (Date.now() - this.lastProbe < PROBE_MS) return;
+      // urgent = 用户刚操作 / 网络刚恢复：立刻探一次，不等 60 秒冷却
+      if (!urgent && Date.now() - this.lastProbe < PROBE_MS) return;
       this.lastProbe = Date.now();
       if (!(await this.cache.probe())) return;
+      urgent = true;
     }
 
-    if (this.busyNow()) return;
+    const hasPending = this.cache.outboxCount() > 0 || this.cache.dirtyCount() > 0;
+    if (!urgent && !hasPending) {
+      if (Date.now() < this.nextAllowed || Date.now() - this.lastActivity < IDLE_MS) return;
+    }
     this.busy = true;
     try {
-      const pushed = await this.flushDirty();
-      const pulled = await this.prefetchRound();
-      // 这一轮干了活就早点再来，没事做就歇久一点
-      this.nextAllowed = Date.now() + (pushed || pulled ? IDLE_MS : IDLE_EMPTY_MS);
+      let worked = false;
+      if (this.cache.outboxCount() > 0) {
+        worked = (await this.cache.drainOutbox()) || worked;
+      }
+      if (this.cache.outboxCount() === 0) {
+        worked = (await this.flushDirty()) || worked;
+      }
+      let pulled = false;
+      if (
+        this.cache.outboxCount() === 0 &&
+        this.cache.dirtyCount() === 0 &&
+        !urgent &&
+        Date.now() - this.lastActivity >= IDLE_MS &&
+        !inBackoff()
+      ) {
+        pulled = await this.prefetchRound();
+      }
+      this.nextAllowed = Date.now() + (worked || pulled ? IDLE_MS : IDLE_EMPTY_MS);
     } catch {
       this.nextAllowed = Date.now() + IDLE_EMPTY_MS;
     } finally {
       this.busy = false;
+      if (this.again) {
+        this.again = false;
+        if (!inBackoff()) void this.tick(true);
+      }
     }
   }
 
@@ -151,53 +171,21 @@ export class BackgroundWork {
     if (!pending.length) return false;
 
     let worked = false;
-    for (const [path, row] of pending) {
-      /*
-       * 🔴 先取走「本地改动之前那一版云端」的指纹与时刻。
-       *
-       * stat() 之后 row 可能已被对齐到云端，而 row 与 pending 里的是同一个对象 ——
-       * 边 stat 边拿 row 去比，两边必然相等，冲突永远查不出来，结果是不声不响地
-       * 拿本地版覆盖云端（对方那篇就此消失）。
-       */
-      const baseEtag = row.etag;
-      const baseMtime = row.mtime;
-      let remote: { etag: string; mtime: number } | null = null;
+    for (const [path] of pending) {
+      if (inBackoff()) return worked;
       try {
-        const stat = await this.cache.stat(path);
-        remote = { etag: stat.etag ?? '', mtime: stat.mtime };
-      } catch (error) {
-        if (inBackoff()) return worked;
-        if (error instanceof StorageError && error.code === 'not_found') {
-          remote = null; // 云端没有这篇，直接推
-        } else {
-          return worked; // 还是连不上，等下一轮
-        }
-      }
-
-      /*
-       * 云端有没有被别人动过，先看 etag：坚果云给的是内容指纹，内容变就变，不受时钟影响。
-       * 没有指纹可用时才退回 mtime —— 服务端只到秒、本地是毫秒，同一秒里分不出先后，
-       * 那就当冲突：多留一份副本的代价远小于覆盖掉对方那版。
-       */
-      if (remote !== null) {
-        const changed =
-          baseEtag && remote.etag
-            ? remote.etag !== baseEtag
-            : remote.mtime > baseMtime || sameSecond(remote.mtime, baseMtime);
-        if (changed) {
-          this.deps.onConflict(path, baseMtime, remote.mtime);
+        const result = await this.cache.pushWrite(path);
+        if (result.status === 'conflict') {
+          const row = this.cache.noteRows()[path];
+          this.deps.onConflict(path, row?.baseMtime ?? 0, result.remoteMtime ?? 0);
           worked = true;
           continue;
         }
-      }
-
-      const body = await this.cache.localCopy(path);
-      if (body === null) continue;
-      try {
-        await this.cache.write(path, body); // 成功会自动把 dirty 清掉
-        worked = true;
-      } catch {
-        return worked; // 推不上去就等下一轮（限流的话 busyNow 会拦住）
+        if (result.status === 'pushed') worked = true;
+      } catch (error) {
+        if (inBackoff()) return worked;
+        if (error instanceof StorageError && error.code === 'unreachable') return worked;
+        // 其它错误继续下一轮，不堵住别的 dirty 篇
       }
     }
     return worked;
@@ -209,7 +197,8 @@ export class BackgroundWork {
     this.busy = true;
     try {
       this.cache.invalidateChecks();
-      await this.flushDirty();
+      await this.cache.drainOutbox();
+      if (this.cache.outboxCount() === 0) await this.flushDirty();
       await this.prefetchRound();
     } finally {
       this.busy = false;

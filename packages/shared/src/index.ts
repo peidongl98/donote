@@ -9,6 +9,11 @@
 
 export interface NoteDTO {
   id: string;
+  /**
+   * 隐藏的唯一 id（frontmatter 的 `id`）：和文件名 / 标题无关，改名、搬家都不变。
+   * 旧笔记还没补到 id 时缺省。
+   */
+  note_id?: string;
   folder_id: string | null;
   title: string;
   content: string;

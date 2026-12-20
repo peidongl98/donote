@@ -6,10 +6,13 @@
  *   - 拖过一半（或本来就是打开的）→ 停在打开位置；
  *   - 拖到底（超过操作区宽度 + 40px，且 fullSwipe 开着）→ 直接执行危险操作（删除）；
  *   - 其余 → 弹回。
+ * 左手模式下整行镜像：往右拖，操作按钮从左侧露出（见 stores/mobile-prefs.ts）。
  * 打开状态下点内容 = 只收起，不触发进入页面；点别的行也会先把这一行收回去。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { activeSwipeId } from './gestures';
+import { haptic } from './haptic';
+import { useMobilePrefsStore } from '@/stores/mobile-prefs';
 
 export interface SwipeAction {
   key: string;
@@ -30,6 +33,9 @@ const props = withDefaults(
 const emit = defineEmits<{ action: [key: string] }>();
 
 const ACTION_W = 82;
+const prefs = useMobilePrefsStore();
+/** 右手：内容往左移（dir = -1）；左手：内容往右移（dir = 1） */
+const dir = computed(() => (prefs.lefty ? 1 : -1));
 const root = ref<HTMLElement | null>(null);
 const width = computed(() => props.actions.length * ACTION_W);
 const open = computed(() => activeSwipeId.value === props.id);
@@ -44,18 +50,32 @@ function fullThreshold(): number {
   return Math.max(width.value + 48, rowW * 0.6);
 }
 
+/** dragX 是「已经露出来的宽度」（>= 0），不是带符号的位移；模板再按 dir 换算 */
 const dragX = ref<number | null>(null);
 let pid = -1;
 let startX = 0;
 let startY = 0;
-let startOffset = 0;
+let startReveal = 0;
 let axis: 'x' | 'y' | null = null;
 /** 在这之前到达的 click 都不该触发内容本身（拖动/刚收起别行的那一下） */
 let swallowUntil = 0;
 
+watch(dir, () => {
+  dragX.value = null;
+});
+
+/**
+ * 和 MobileShell 的边缘侧滑起手区一致（40px）：屏幕最外这一圈里按下的横向拖动
+ * 交给页面返回（嵌套文件夹里行铺满整屏时，从边缘侧滑才退得回上一级）。
+ */
+const BACK_EDGE = 40;
+
 function onDown(e: PointerEvent): void {
   if (props.disabled || !props.actions.length) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // 圈内起手：行不接管这次拖动，让给边缘侧滑返回；点按（不移动）仍正常触发 click
+  const edge = prefs.lefty ? window.innerWidth - e.clientX : e.clientX;
+  if (edge <= BACK_EDGE) return;
   if (activeSwipeId.value && activeSwipeId.value !== props.id) {
     activeSwipeId.value = null;
     swallowUntil = performance.now() + 400;
@@ -63,7 +83,7 @@ function onDown(e: PointerEvent): void {
   pid = e.pointerId;
   startX = e.clientX;
   startY = e.clientY;
-  startOffset = open.value ? -width.value : 0;
+  startReveal = open.value ? width.value : 0;
   axis = null;
 }
 
@@ -83,10 +103,11 @@ function onMove(e: PointerEvent): void {
     }
   }
   if (axis !== 'x') return;
-  let next = startOffset + dx;
-  if (next > 0) next = 0;
+  // 往露出方向拖的距离：右手是向左（dx 为负）× -1，左手是向右（dx 为正）× 1
+  let next = startReveal + dx * dir.value;
+  if (next < 0) next = 0;
   const limit = Math.max(width.value + 48, (root.value?.clientWidth ?? 390) * 0.75);
-  if (next < -limit) next = -limit;
+  if (next > limit) next = limit;
   dragX.value = next;
 }
 
@@ -94,14 +115,17 @@ function onUp(e: PointerEvent): void {
   if (pid !== e.pointerId) return;
   pid = -1;
   if (axis === 'x') {
-    const x = dragX.value ?? 0;
+    const reveal = dragX.value ?? 0;
     dragX.value = null;
     swallowUntil = performance.now() + 400;
-    if (props.fullSwipe && x <= -fullThreshold()) {
+    if (props.fullSwipe && reveal >= fullThreshold()) {
       const target = props.actions.find((a) => a.danger) ?? props.actions[props.actions.length - 1];
       activeSwipeId.value = null;
-      if (target) emit('action', target.key);
-    } else if (x <= -width.value * 0.35) {
+      if (target) {
+        haptic(8);
+        emit('action', target.key);
+      }
+    } else if (reveal >= width.value * 0.35) {
       activeSwipeId.value = props.id;
     } else if (activeSwipeId.value === props.id) {
       activeSwipeId.value = null;
@@ -134,12 +158,20 @@ function runAction(key: string): void {
   emit('action', key);
 }
 
-const offset = computed(() => dragX.value ?? (open.value ? -width.value : 0));
+const offset = computed(() => {
+  const reveal = dragX.value ?? (open.value ? width.value : 0);
+  return reveal * dir.value;
+});
 </script>
 
 <template>
-  <div ref="root" class="m-swipe" :class="{ 'is-open': open }" :style="{ '--swipe-w': width + 'px' }">
-    <div class="m-swipe-actions">
+  <div
+    ref="root"
+    class="m-swipe"
+    :class="{ 'is-open': open, 'is-lefty': prefs.lefty }"
+    :style="{ '--swipe-w': width + 'px' }"
+  >
+    <div v-show="open || dragX !== null" class="m-swipe-actions">
       <button
         v-for="a in actions"
         :key="a.key"

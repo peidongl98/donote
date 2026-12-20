@@ -33,13 +33,19 @@ export const useThemeStore = defineStore('theme', () => {
    *
    * 窗口是全屏铺满的（安卓壳里 enableEdgeToEdge），状态栏图标的深浅默认跟**系统**
    * 的深浅走，跟应用里手动选的主题不是一回事 —— 系统浅色 + 应用选了深色时，
-   * 深色图标就压在深色背景上。壳那边只留了这一个开关（MainActivity.setDarkTheme）。
+   * 深色图标就压在深色背景上。安卓壳是 MainActivity.setDarkTheme，鸿蒙壳是 DavBridge.setDarkTheme。
    */
   function syncSystemBars(next: Theme): void {
     try {
       window.DoNoteAndroid?.setDarkTheme?.(next === 'dark');
     } catch {
       // 老壳没有这个方法，视觉上少一处跟随，不影响使用
+    }
+    try {
+      // 鸿蒙壳：同一件事，接口同名（DavBridge.setDarkTheme）
+      window.DoNoteNative?.setDarkTheme?.(next === 'dark');
+    } catch {
+      // 同上，老壳忽略
     }
   }
 

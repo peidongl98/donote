@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { createLatest } from '@/utils/latest';
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
 import { foldersApi, notesApi } from '@/storage/notes';
 import { useSelectionStore } from '@/stores/selection';
@@ -34,7 +35,10 @@ const loading = ref(true);
 /** 右键 / 「更多」打开的那篇笔记 */
 const menuNote = ref<NoteSummaryDTO | null>(null);
 
-const subtitle = computed(() => `${notes.value.length} 篇笔记`);
+const currentPage = computed(
+  () => folders.value.find((f) => f.id === folderId.value)?.page_id ?? null,
+);
+const subtitle = computed(() => `${notes.value.length} 篇${currentPage.value ? '子笔记' : '笔记'}`);
 
 /* ------------------------------ 多选 ------------------------------ */
 
@@ -73,16 +77,18 @@ function onBlank(): void {
   if (sel.selecting) sel.exitSelecting();
 }
 
+const loadLatest = createLatest();
 async function load(): Promise<void> {
   const id = folderId.value; // 记下这批结果属于哪个文件夹
+  const token = loadLatest.begin();
   loading.value = true;
   try {
     const [list, noteList] = await Promise.all([
       foldersApi.list(),
       notesApi.list({ folder_id: id }),
     ]);
-    // 拉到一半用户又切走了：这批结果作废，别把上一个文件夹的笔记画到新文件夹上
-    if (id !== folderId.value) return;
+    // 拉到一半用户又切走了 / 又触发了新一轮重载：这批结果作废
+    if (id !== folderId.value || !loadLatest.isLatest(token)) return;
     const folder = list.items.find((f) => f.id === id);
     if (!folder) {
       ui.toast('文件夹不存在');
@@ -166,6 +172,20 @@ watch(() => sync.dataVersion, load);
           </svg>
         </template>
       </EmptyState>
+      <!-- 目录里有 index.md 时它是页面：页面本身打开笔记详情，这里只列它下面的子笔记 -->
+      <RouterLink
+        v-if="!loading && currentPage"
+        class="page-entry"
+        :to="`/notes/${currentPage}`"
+      >
+        <span class="page-entry-ico" aria-hidden="true">📄</span>
+        <span class="page-entry-main">
+          <span class="page-entry-title">{{ folderName }}</span>
+          <span class="page-entry-sub">这是一个页面，点开阅读或编辑正文</span>
+        </span>
+        <span class="page-entry-go">打开页面</span>
+      </RouterLink>
+
       <p v-if="!loading && notes.length" class="section-title">{{ subtitle }}</p>
 
       <div v-if="!loading && notes.length" class="stack">
@@ -204,6 +224,60 @@ watch(() => sync.dataVersion, load);
 </template>
 
 <style scoped>
+.page-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  color: var(--text);
+  text-decoration: none;
+  transition:
+    transform var(--dur) var(--ease-spring),
+    background-color var(--dur-fast) var(--ease-smooth);
+}
+
+.page-entry:hover {
+  transform: translateY(-1px);
+  background: var(--accent-soft);
+}
+
+.page-entry-ico {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.page-entry-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.page-entry-title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-entry-sub {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.page-entry-go {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .add {
   display: inline-flex;
   align-items: center;

@@ -12,6 +12,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
 import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
+import { createLatest } from '@/utils/latest';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
@@ -19,7 +20,12 @@ import { deliverZip } from '@/services/export-save';
 import { runOptimistic } from '@/services/optimistic';
 import { clearBackHandler, setBackHandler } from './back';
 import MSheet, { type SheetItem } from './MSheet.vue';
+import MPathBar from './MPathBar.vue';
+import MSectionHeader from './MSectionHeader.vue';
+import MSharePanel from './MSharePanel.vue';
+import MIcon from './MIcon.vue';
 import MInputSheet from './MInputSheet.vue';
+import { haptic } from './haptic';
 import MNoteRow from './MNoteRow.vue';
 import MFolderRow, { type FolderMenuMode } from './MFolderRow.vue';
 import MNoteActions from './MNoteActions.vue';
@@ -43,7 +49,20 @@ const children = computed(() =>
     .filter((f) => (f.parent_id ?? '') === openedId.value)
     .sort((a, b) => a.name.localeCompare(b.name, 'zh')),
 );
-const visibleCount = computed(() => children.value.length + (openedId.value ? notes.value.length : 0));
+/**
+ * 所有页面（目录里有 index.md）的笔记 id。notesApi.list 会把页面也作为一条笔记返回，
+ * 而页面在列表里由它的目录行代表 —— 这里必须把重复的笔记行剔掉（与桌面侧栏同一口径）。
+ */
+const allPageIds = computed(
+  () => new Set(folders.value.map((f) => f.page_id).filter((id): id is string => !!id)),
+);
+/** 当前本层真正要列出的笔记：排除各页面自己的 index.md */
+const visibleNotes = computed(() =>
+  notes.value.filter((n) => !allPageIds.value.has(n.id) && n.id !== current.value?.page_id),
+);
+const currentIsPage = computed(() => !!current.value?.page_id);
+
+const visibleCount = computed(() => children.value.length + (openedId.value ? visibleNotes.value.length : 0));
 
 function countOf(id: string): number {
   return folders.value.filter((f) => (f.parent_id ?? '') === id).length;
@@ -54,35 +73,57 @@ function folderMeta(folder: FolderDTO): string {
   return `${folder.note_count} 篇${sub ? ` · ${sub} 个子文件夹` : ''}`;
 }
 
+/** 页面行（目录里有 index.md）：元信息是「页面 · N 个子项」 */
+function pageMeta(folder: FolderDTO): string {
+  const total = folder.note_count + countOf(folder.id);
+  return total ? `页面 · ${total} 个子项` : '页面';
+}
+
+function hasPageChild(list: FolderDTO[]): boolean {
+  return list.some((f) => !!f.page_id);
+}
+
 /* ------------------------------ 数据 ------------------------------ */
 
+const foldersLatest = createLatest();
 async function loadFolders(): Promise<void> {
+  const token = foldersLatest.begin();
   try {
-    folders.value = (await foldersApi.list()).items;
+    const res = await foldersApi.list();
+    if (!foldersLatest.isLatest(token)) return;
+    folders.value = res.items;
   } catch {
-    ui.toast('文件夹读取失败');
+    if (foldersLatest.isLatest(token)) ui.toast('文件夹读取失败');
   } finally {
-    loading.value = false;
+    if (foldersLatest.isLatest(token)) loading.value = false;
   }
 }
 
+const notesLatest = createLatest();
 async function loadNotes(): Promise<void> {
-  if (!openedId.value) {
+  const token = notesLatest.begin();
+  const folderId = openedId.value;
+  if (!folderId) {
     notes.value = [];
+    notesLoading.value = false;
     return;
   }
   notesLoading.value = true;
   try {
-    notes.value = (await notesApi.list({ folder_id: openedId.value })).items;
+    const res = await notesApi.list({ folder_id: folderId });
+    // 连续切换文件夹时，只认最后一次请求的结果（旧文件夹的慢响应不许落到新文件夹上）
+    if (!notesLatest.isLatest(token)) return;
+    notes.value = res.items;
   } catch {
-    notes.value = [];
+    if (notesLatest.isLatest(token)) notes.value = [];
   } finally {
-    notesLoading.value = false;
+    if (notesLatest.isLatest(token)) notesLoading.value = false;
   }
 }
 
 async function reload(): Promise<void> {
-  await loadFolders();
+  // 文件夹清单与本层笔记并行取：串行会让「进入文件夹」多等一整轮
+  await Promise.all([loadFolders(), openedId.value ? loadNotes() : Promise.resolve()]);
   if (!openedId.value) return;
   const here = folders.value.find((f) => f.id === openedId.value);
   if (!here) {
@@ -90,7 +131,47 @@ async function reload(): Promise<void> {
     return;
   }
   openedName.value = here.name;
-  await loadNotes();
+}
+
+/** 路径条：全部 / 祖先层 / 当前层 */
+const crumbs = computed<Array<{ id: string; name: string }>>(() => {
+  const out: Array<{ id: string; name: string }> = [{ id: '', name: '全部' }];
+  if (!openedId.value) return out;
+  const chain: FolderDTO[] = [];
+  let cur = folders.value.find((f) => f.id === openedId.value);
+  let guard = 0;
+  while (cur && guard < 20) {
+    chain.unshift(cur);
+    cur = cur.parent_id ? folders.value.find((f) => f.id === cur!.parent_id) : undefined;
+    guard += 1;
+  }
+  for (const folder of chain) out.push({ id: folder.id, name: folder.name });
+  if (chain.length === 0) out.push({ id: openedId.value, name: openedName.value });
+  return out;
+});
+
+function pickCrumb(id: string): void {
+  if (!id) {
+    closeFolder();
+    return;
+  }
+  const folder = folders.value.find((f) => f.id === id);
+  if (folder) open(folder);
+}
+
+/** 文件夹行下方的前三个子文件夹名预览（多了用 +N 收尾） */
+function previewOf(folder: FolderDTO): string {
+  const subs = childrenOf(folder.id);
+  if (!subs.length) return '';
+  const names = subs.slice(0, 3).map((f) => f.name);
+  const rest = subs.length - names.length;
+  return rest > 0 ? `${names.join(' · ')} · +${rest}` : names.join(' · ');
+}
+
+function childrenOf(id: string): FolderDTO[] {
+  return folders.value
+    .filter((f) => (f.parent_id ?? '') === id)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 }
 
 const OPENED_KEY = 'donote.mobile.folder';
@@ -158,6 +239,15 @@ function openNote(note: NoteSummaryDTO): void {
   void router.push(`/m/note/${note.id}`);
 }
 
+/** 目录行的主操作：有 index.md 的目录是一个页面 → 打开那篇笔记；纯文件夹 → 进去 */
+function openRow(folder: FolderDTO): void {
+  if (folder.page_id) {
+    void router.push(`/m/note/${folder.page_id}`);
+    return;
+  }
+  open(folder);
+}
+
 onMounted(() => {
   const saved = readRemembered();
   if (saved) {
@@ -185,21 +275,21 @@ function startSelect(): void {
   selecting.value = true;
   pickedFolders.value = new Set();
   pickedNotes.value = new Set();
-  if ('vibrate' in navigator) navigator.vibrate?.(8);
+  haptic(8);
 }
 
 function enterSelectFolder(id: string): void {
   menuFolder.value = null;
   selecting.value = true;
   pickedFolders.value = new Set([...pickedFolders.value, id]);
-  if ('vibrate' in navigator) navigator.vibrate?.(8);
+  haptic(8);
 }
 
 function enterSelectNote(id: string): void {
   menuNote.value = null;
   selecting.value = true;
   pickedNotes.value = new Set([...pickedNotes.value, id]);
-  if ('vibrate' in navigator) navigator.vibrate?.(8);
+  haptic(8);
 }
 
 function toggleFolder(folder: FolderDTO): void {
@@ -220,7 +310,7 @@ function toggleNote(note: NoteSummaryDTO): void {
 
 function selectAll(): void {
   pickedFolders.value = new Set(children.value.map((f) => f.id));
-  if (openedId.value) pickedNotes.value = new Set(notes.value.map((n) => n.id));
+  if (openedId.value) pickedNotes.value = new Set(visibleNotes.value.map((n) => n.id));
 }
 
 function exitSelect(): void {
@@ -233,6 +323,7 @@ function exitSelect(): void {
 
 const menuNote = ref<NoteSummaryDTO | null>(null);
 const menuFolder = ref<FolderDTO | null>(null);
+const shareNote = ref<NoteSummaryDTO | null>(null);
 const folderMode = ref<FolderMenuMode>('menu');
 
 function openFolderMenu(folder: FolderDTO, mode: FolderMenuMode): void {
@@ -253,16 +344,11 @@ function quickDeleteNote(note: NoteSummaryDTO): void {
 
 /* ------------------------------ 新建 / 批量操作 ------------------------------ */
 
-type SheetMode = '' | 'fab' | 'actions' | 'export' | 'move' | 'remove';
+type SheetMode = '' | 'actions' | 'export' | 'move' | 'remove';
 const sheet = ref<SheetMode>('');
 const prompt = ref<'' | 'newFolder'>('');
 const moveItems = ref<SheetItem[]>([]);
 const busy = ref(false);
-
-const fabItems: SheetItem[] = [
-  { key: 'newNote', label: '新建笔记' },
-  { key: 'newFolder', label: '新建子文件夹' },
-];
 
 const exportItems: SheetItem[] = [
   { key: 'html', label: '网页（.html）' },
@@ -278,11 +364,11 @@ const batchItems = computed<SheetItem[]>(() => {
   }
   items.push({ key: 'move', label: '移动到文件夹' });
   items.push({ key: 'remove', label: '删除', danger: true });
+  items.push({ key: 'selectAll', label: '全选' });
   return items;
 });
 
 const sheetTitle = computed(() => {
-  if (sheet.value === 'fab') return '新建';
   if (sheet.value === 'export') return '导出为';
   if (sheet.value === 'move') return '移动到';
   if (sheet.value === 'remove') return `删除所选 ${pickedCount.value} 项？`;
@@ -291,7 +377,6 @@ const sheetTitle = computed(() => {
 });
 
 const sheetItems = computed<SheetItem[]>(() => {
-  if (sheet.value === 'fab') return fabItems;
   if (sheet.value === 'actions') return batchItems.value;
   if (sheet.value === 'export') return exportItems;
   if (sheet.value === 'move') return moveItems.value;
@@ -300,6 +385,10 @@ const sheetItems = computed<SheetItem[]>(() => {
 });
 
 function onSystemBack(): void {
+  if (shareNote.value) {
+    shareNote.value = null;
+    return;
+  }
   if (menuNote.value || menuFolder.value) {
     menuNote.value = null;
     menuFolder.value = null;
@@ -320,18 +409,53 @@ function onSystemBack(): void {
   if (openedId.value) back();
 }
 
-watch([sheet, prompt, selecting, openedId, menuNote, menuFolder], () => {
+watch([sheet, prompt, selecting, openedId, menuNote, menuFolder, shareNote], () => {
   const active = Boolean(
-    sheet.value || prompt.value || selecting.value || openedId.value || menuNote.value || menuFolder.value,
+    sheet.value ||
+      prompt.value ||
+      selecting.value ||
+      openedId.value ||
+      menuNote.value ||
+      menuFolder.value ||
+      shareNote.value,
   );
   setBackHandler(active ? onSystemBack : null);
 });
 
 onUnmounted(() => clearBackHandler(onSystemBack));
 
-function onFab(): void {
-  if (openedId.value) sheet.value = 'fab';
-  else prompt.value = 'newFolder';
+const fabOpen = ref(false);
+
+function createNoteHere(): void {
+  fabOpen.value = false;
+  void createNoteInFolder();
+}
+
+function newFolderHere(): void {
+  fabOpen.value = false;
+  prompt.value = 'newFolder';
+}
+
+function openShare(note: NoteSummaryDTO | null): void {
+  if (!note) return;
+  shareNote.value = note;
+}
+
+/** 多选分享：单篇直接开分享面板，多篇走 ZIP */
+function sharePicked(): void {
+  const notesOnly = pickedNotes.value.size;
+  if (pickedFolders.value.size) {
+    ui.toast('文件夹不能分享，只选笔记试试', 2200);
+    return;
+  }
+  if (!notesOnly) return;
+  if (notesOnly === 1) {
+    const id = [...pickedNotes.value][0];
+    exitSelect();
+    openShare(visibleNotes.value.find((n) => n.id === id) ?? null);
+    return;
+  }
+  sheet.value = 'export';
 }
 
 async function submitNewFolder(name: string): Promise<void> {
@@ -350,12 +474,22 @@ async function submitNewFolder(name: string): Promise<void> {
 }
 
 async function createNoteInFolder(): Promise<void> {
-  sheet.value = '';
   try {
     const res = await notesApi.create({ folder_id: openedId.value || null });
     await router.push(`/m/edit/${res.note.id}`);
   } catch {
     ui.toast('新建失败，稍后再试');
+  }
+}
+
+/** 新建子页面（目录 + index.md）：与桌面侧栏同一模型，落在当前目录下 */
+async function createPageHere(): Promise<void> {
+  fabOpen.value = false;
+  try {
+    const res = await notesApi.createPage({ parent_dir: openedId.value ? decodeId(openedId.value) : '' });
+    await router.push(`/m/edit/${res.note.id}`);
+  } catch {
+    ui.toast('新建页面失败，稍后再试');
   }
 }
 
@@ -388,7 +522,7 @@ async function openMove(): Promise<void> {
   }
 }
 
-const labelOf = (id: string): string => notes.value.find((n) => n.id === id)?.title ?? '这篇笔记';
+const labelOf = (id: string): string => visibleNotes.value.find((n) => n.id === id)?.title ?? '这篇笔记';
 
 async function doExport(format: BatchExportFormat): Promise<void> {
   sheet.value = '';
@@ -447,18 +581,14 @@ function doRemove(): void {
 }
 
 function onPick(key: string): void {
-  if (sheet.value === 'fab') {
-    if (key === 'newNote') void createNoteInFolder();
-    else if (key === 'newFolder') {
-      sheet.value = '';
-      prompt.value = 'newFolder';
-    }
-    return;
-  }
   if (sheet.value === 'actions') {
     if (key === 'export') sheet.value = 'export';
     else if (key === 'move') void openMove();
     else if (key === 'remove') sheet.value = 'remove';
+    else if (key === 'selectAll') {
+      selectAll();
+      sheet.value = '';
+    }
     return;
   }
   if (sheet.value === 'export') void doExport(key as BatchExportFormat);
@@ -477,11 +607,9 @@ function onPick(key: string): void {
       </template>
       <template v-else>
         <button v-if="openedId" type="button" class="m-back" aria-label="返回" @click="back">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none">
-            <path d="M14.5 5.5 8 12l6.5 6.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
+          <MIcon name="chevron" :size="24" :stroke="1.9" class="back-ico" />
         </button>
-        <h1>{{ openedId ? openedName : '文件夹' }}</h1>
+        <h1 :class="{ 'is-sub': openedId }">{{ openedId ? openedName : '文件夹' }}</h1>
         <button v-if="visibleCount > 0" type="button" class="m-action" @click="startSelect">选择</button>
       </template>
     </header>
@@ -492,88 +620,157 @@ function onPick(key: string): void {
       <!-- 根目录：文件夹清单 -->
       <template v-else-if="!openedId">
         <div v-if="!children.length" class="m-empty">
+          <span class="m-empty-ico" aria-hidden="true"><MIcon name="folder" :size="30" /></span>
           <strong>还没有文件夹</strong>
           点右下角新建；长按文件夹可以重命名、移动或删除。
+          <button type="button" class="m-empty-btn" @click="newFolderHere">新建文件夹</button>
         </div>
-        <MFolderRow
-          v-for="folder in children"
-          :key="folder.id"
-          :folder="folder"
-          :meta="folderMeta(folder)"
-          :selecting="selecting"
-          :picked="pickedFolders.has(folder.id)"
-          @open="open"
-          @toggle="toggleFolder"
-          @menu="openFolderMenu"
-        />
-      </template>
-
-      <!-- 进到某个文件夹：子文件夹 + 笔记 -->
-      <template v-else>
-        <div v-if="notesLoading" class="m-empty">正在读取…</div>
         <template v-else>
-          <MFolderRow
-            v-for="sub in children"
-            :key="sub.id"
-            :folder="sub"
-            :meta="folderMeta(sub)"
-            :selecting="selecting"
-            :picked="pickedFolders.has(sub.id)"
-            @open="open"
-            @toggle="toggleFolder"
-            @menu="openFolderMenu"
-          />
-
-          <div v-if="!notes.length && !children.length" class="m-empty">
-            <strong>这里是空的</strong>
-            点右下角可以在这里新建笔记。
+          <MSectionHeader :label="hasPageChild(children) ? '页面与文件夹' : '文件夹'" :count="children.length" />
+          <div class="m-card">
+            <MFolderRow
+              v-for="folder in children"
+              :key="folder.id"
+              :folder="folder"
+              :meta="folder.page_id ? pageMeta(folder) : folderMeta(folder)"
+              :preview="folder.page_id ? '' : previewOf(folder)"
+              :selecting="selecting"
+              :picked="pickedFolders.has(folder.id)"
+              @open="openRow"
+              @drill="open"
+              @toggle="toggleFolder"
+              @menu="openFolderMenu"
+            />
           </div>
-
-          <MNoteRow
-            v-for="note in notes"
-            :key="note.id"
-            :note="note"
-            :selecting="selecting"
-            :picked="pickedNotes.has(note.id)"
-            @open="openNote"
-            @toggle="toggleNote"
-            @menu="menuNote = $event"
-            @remove="quickDeleteNote"
-          />
         </template>
       </template>
+
+      <!-- 进到某个文件夹：路径条 + 子文件夹组 + 笔记组 -->
+      <div v-else :key="openedId" class="folder-pane">
+        <MPathBar :items="crumbs" @pick="pickCrumb" />
+
+        <div v-if="notesLoading" class="m-empty">正在读取…</div>
+        <template v-else>
+          <template v-if="children.length">
+            <MSectionHeader :label="hasPageChild(children) ? '页面与文件夹' : '子文件夹'" :count="children.length" />
+            <div class="m-card">
+              <MFolderRow
+                v-for="sub in children"
+                :key="sub.id"
+                :folder="sub"
+                :meta="sub.page_id ? pageMeta(sub) : folderMeta(sub)"
+                :preview="sub.page_id ? '' : previewOf(sub)"
+                :selecting="selecting"
+                :picked="pickedFolders.has(sub.id)"
+                @open="openRow"
+                @drill="open"
+                @toggle="toggleFolder"
+                @menu="openFolderMenu"
+              />
+            </div>
+          </template>
+
+          <template v-if="visibleNotes.length">
+            <MSectionHeader label="笔记" :count="visibleNotes.length" />
+            <div class="m-card">
+              <MNoteRow
+                v-for="note in visibleNotes"
+                :key="note.id"
+                :note="note"
+                :selecting="selecting"
+                :picked="pickedNotes.has(note.id)"
+                @open="openNote"
+                @toggle="toggleNote"
+                @menu="menuNote = $event"
+                @remove="quickDeleteNote"
+              />
+            </div>
+          </template>
+
+          <div v-if="!visibleNotes.length && !children.length" class="m-empty">
+            <template v-if="currentIsPage">
+              <span class="m-empty-ico" aria-hidden="true"><MIcon name="note" :size="30" /></span>
+              <strong>这个页面下还没有子项</strong>
+              新建子页面或子笔记，它们会嵌套在这个页面下面。
+              <button type="button" class="m-empty-btn" @click="createPageHere">新建子页面</button>
+            </template>
+            <template v-else>
+              <span class="m-empty-ico" aria-hidden="true"><MIcon name="folder" :size="30" /></span>
+              <strong>这里还没有内容</strong>
+              在这个文件夹里新建第一篇笔记。
+              <button type="button" class="m-empty-btn" @click="createNoteHere">新建笔记</button>
+            </template>
+          </div>
+        </template>
+      </div>
     </div>
 
-    <button
-      v-if="!selecting"
-      type="button"
-      class="m-fab"
-      :aria-label="openedId ? '新建' : '新建文件夹'"
-      @click="onFab"
-    >
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" aria-hidden="true">
-        <path d="M12 5.5v13M5.5 12h13" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-      </svg>
-    </button>
-
-    <div v-if="selecting" class="m-batch">
-      <button type="button" :disabled="busy || !pickedCount" @click="sheet = 'actions'">
-        {{ busy ? '处理中…' : '操作' }} · {{ pickedCount }}
+    <div v-if="!selecting" class="m-fab-wrap" :class="{ 'is-open': fabOpen }">
+      <button
+        v-if="fabOpen"
+        type="button"
+        class="m-fab-pill"
+        :style="{ animationDelay: '80ms' }"
+        @click="createPageHere"
+      >
+        <MIcon name="pagePlus" :size="18" />
+        {{ openedId ? '新建子页面' : '新建页面' }}
       </button>
-      <button type="button" @click="selectAll">全选</button>
+      <button
+        v-if="fabOpen"
+        type="button"
+        class="m-fab-pill"
+        :style="{ animationDelay: '40ms' }"
+        @click="newFolderHere"
+      >
+        <MIcon name="folderPlus" :size="18" />
+        {{ openedId ? '新建子文件夹' : '新建文件夹' }}
+      </button>
+      <button
+        type="button"
+        v-if="fabOpen"
+        class="m-fab-pill"
+        :style="{ animationDelay: '0ms' }"
+        @click="createNoteHere"
+      >
+        <MIcon name="note" :size="18" />
+        {{ openedId ? '在此新建笔记' : '新建笔记' }}
+      </button>
+      <button
+        type="button"
+        class="m-fab"
+        :aria-label="openedId ? '新建' : '新建文件夹'"
+        :aria-expanded="fabOpen"
+        @click="fabOpen = !fabOpen"
+      >
+        <MIcon name="plus" :size="26" :stroke="2" />
+      </button>
+    </div>
+
+    <!-- 多选操作条：移动 / 分享 / 删除 / 更多 -->
+    <div v-if="selecting" class="m-batch">
+      <button type="button" :disabled="busy || !pickedCount" @click="openMove">
+        <MIcon name="move" :size="20" />
+        <span>移动</span>
+      </button>
+      <button type="button" :disabled="!pickedNotes.size" @click="sharePicked">
+        <MIcon name="share" :size="20" />
+        <span>分享</span>
+      </button>
+      <button type="button" class="is-danger" :disabled="!pickedCount" @click="sheet = 'remove'">
+        <MIcon name="delete" :size="20" />
+        <span>删除</span>
+      </button>
+      <button type="button" :disabled="busy || !pickedCount" @click="sheet = 'actions'">
+        <MIcon name="more" :size="20" />
+        <span>{{ busy ? '处理中' : '更多' }}</span>
+      </button>
     </div>
 
     <MSheet
-      :open="sheet !== '' && sheet !== 'fab'"
+      :open="sheet !== ''"
       :title="sheetTitle"
       :items="sheetItems"
-      @pick="onPick"
-      @close="sheet = ''"
-    />
-    <MSheet
-      :open="sheet === 'fab'"
-      :title="sheetTitle"
-      :items="fabItems"
       @pick="onPick"
       @close="sheet = ''"
     />
@@ -588,11 +785,19 @@ function onPick(key: string): void {
       @close="prompt = ''"
     />
 
+    <MSharePanel
+      :open="shareNote !== null"
+      :note-id="shareNote?.id ?? ''"
+      :title="shareNote?.title"
+      @close="shareNote = null"
+    />
+
     <MNoteActions
       :note="menuNote"
       @close="menuNote = null"
       @done="reload"
       @select="enterSelectNote"
+      @share="openShare"
     />
     <MFolderActions
       :folder="menuFolder"
@@ -612,37 +817,61 @@ function onPick(key: string): void {
   flex-direction: column;
 }
 
+.back-ico {
+  transform: rotate(180deg);
+}
+
+.folder-pane {
+  animation: m-pane-in var(--m-dur-2) var(--m-ease-out);
+}
+@keyframes m-pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 .m-batch {
   position: absolute;
   left: 0;
   right: 0;
   bottom: calc(var(--m-tabbar) + var(--safe-bottom, 0px));
   z-index: 8;
-  display: flex;
-  gap: 10px;
-  padding: 10px var(--m-pad);
-  background: color-mix(in srgb, var(--bg, var(--surface)) 94%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--surface-border) 55%, transparent);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--bg, var(--surface)) 97%, transparent);
+  border-top: 1px solid var(--m-card-line);
 }
-
 .m-batch button {
-  flex: 1 1 0;
-  height: 46px;
-  border-radius: 14px;
-  font-size: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 52px;
+  border-radius: 12px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--text-2);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
+}
+.m-batch button:active {
+  transform: scale(0.94);
   background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--surface-border) 70%, transparent);
 }
-
 .m-batch button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
 }
-
-.m-batch button:first-child {
-  color: var(--on-accent, #fff);
-  background: var(--accent);
-  border-color: transparent;
+.m-batch button.is-danger {
+  color: var(--danger, #e5484d);
+}
+@media (prefers-reduced-motion: reduce) {
+  .folder-pane {
+    animation: none;
+  }
 }
 </style>

@@ -64,7 +64,7 @@ export const useSyncStore = defineStore('sync', () => {
     const store = cache.value;
     if (!store) return;
     offline.value = store.isOffline();
-    dirty.value = store.dirtyCount();
+    dirty.value = store.dirtyCount() + store.outboxCount();
     cached.value = store.cachedCount();
     version.value++;
   }

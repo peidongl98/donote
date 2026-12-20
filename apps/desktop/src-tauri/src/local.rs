@@ -144,7 +144,12 @@ pub fn local_open_dir(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn local_read(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
     let file = safe_join(Path::new(&root(&app).dir), &path)?;
-    let bytes = fs::read(&file).map_err(|e| format!("读不到这个文件：{e}"))?;
+    // 只有「不存在」才算 not_found（前端 local.ts 按文案里的「读不到」归类）；
+    // 权限 / I/O 之类的失败照实报「读取失败」，别伪装成文件不在了
+    let bytes = fs::read(&file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("读不到这个文件：{e}"),
+        _ => format!("读取失败：{e}"),
+    })?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -163,7 +168,12 @@ pub fn local_write(app: AppHandle, path: String, data: String) -> Result<(), Str
 pub fn local_remove(app: AppHandle, path: String) -> Result<(), String> {
     let file = safe_join(Path::new(&root(&app).dir), &path)?;
     if file.is_dir() {
-        fs::remove_dir_all(&file).map_err(|e| e.to_string())
+        match fs::remove_dir_all(&file) {
+            Ok(()) => Ok(()),
+            // 目录可能在 is_dir() 之后被别处删掉：同样算删掉，保持幂等
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     } else {
         match fs::remove_file(&file) {
             Ok(()) => Ok(()),
@@ -181,7 +191,13 @@ pub fn local_move(app: AppHandle, from: String, to: String) -> Result<(), String
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::rename(&src, &dst).map_err(|e| format!("移动失败：{e}"))
+    match fs::rename(&src, &dst) {
+        Ok(()) => Ok(()),
+        // 文案带「不在了」：前端 local.ts 的 mapError 据此映射成 not_found / 404，
+        // 与 WebDAV 对不存在的源返回 404 保持一致（moveAssets 依赖它忽略「没有附件」）。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("要移动的东西不在了".to_string()),
+        Err(e) => Err(format!("移动失败：{e}")),
+    }
 }
 
 #[tauri::command]
@@ -202,8 +218,10 @@ pub fn local_stat(app: AppHandle, path: String) -> Result<Option<LocalStat>, Str
 #[tauri::command]
 pub fn local_list(app: AppHandle, path: String) -> Result<Vec<LocalEntry>, String> {
     let dir = safe_join(Path::new(&root(&app).dir), &path)?;
+    // 目录不存在返回空表，与 WebDAV（404 → []）、IndexedDB 的 list 同口径：
+    // 回收站（.trash）在第一次删除前本来就不存在，列表/计数不该因此报错。
     if !dir.is_dir() {
-        return Err("目录不存在".into());
+        return Ok(Vec::new());
     }
     let mut out = Vec::new();
     for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {

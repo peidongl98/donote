@@ -18,12 +18,26 @@ declare const __MOBILE__: boolean;
 interface DoNoteAndroidBridge {
   /** 系统栏上下高度，"上,下"，单位 CSS px。还没量到时是 "0.0,0.0" */
   insets?: () => string;
+  /** 当前软键盘高度，单位 CSS px（如 "296.0"；没弹起时 "0.0"）。键盘弹起时 visualViewport 不缩，靠它避让 */
+  imeHeight?: () => string;
   /** 系统栏图标是否要用浅色 —— 跟着应用主题走，不跟系统深浅走 */
+  setDarkTheme?: (dark: boolean) => void;
+}
+
+/**
+ * 鸿蒙壳注入的 JS 接口（见 apps/harmony/.../common/DavBridge.ets）。
+ * 这里只声明主题相关的那一个；网络桥的接口在 storage/harmony.ts 里按可选字段读。
+ */
+interface DoNoteHarmonyBridge {
+  /** 系统栏图标是否要用浅色 —— 与安卓壳 setDarkTheme 同一语义 */
   setDarkTheme?: (dark: boolean) => void;
 }
 
 interface Window {
   DoNoteAndroid?: DoNoteAndroidBridge;
+  DoNoteNative?: DoNoteHarmonyBridge;
+  /** 安卓壳推来的软键盘高度（CSS px），见 src/mobile/keyboard.ts */
+  __donoteIme?: (px: number | string) => void;
 }
 
 declare module '*.vue' {

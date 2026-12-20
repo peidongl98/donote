@@ -4,6 +4,11 @@
  */
 
 export interface NoteMeta {
+  /**
+   * 隐藏的唯一 id：和文件名、标题无关，改名 / 搬家 / 进回收站再恢复都不变。
+   * 旧笔记没有这个字段时，首次读入或写入时补一个（见 notes.ts）。
+   */
+  id?: string;
   title: string;
   created: number;
   updated: number;
@@ -38,6 +43,32 @@ function unquote(value: string): string {
     return text.slice(1, -1);
   }
   return text;
+}
+
+/**
+ * 新笔记的隐藏 id：UUIDv7（RFC 9562）。
+ * 前 48 位是毫秒时间戳（同一毫秒内按生成顺序近似排序），其余 74 位为随机数，
+ * 多端离线各自生成不依赖服务端计数器也不会撞；版本位 0111、变体位 10。
+ */
+export function newNoteId(): string {
+  const bytes = new Uint8Array(16);
+  let t = Date.now();
+  for (let i = 5; i >= 0; i -= 1) {
+    bytes[i] = t % 256;
+    t = Math.floor(t / 256);
+  }
+  const cryptoApi = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoApi?.getRandomValues) {
+    const rest = new Uint8Array(10);
+    cryptoApi.getRandomValues(rest);
+    bytes.set(rest, 6);
+  } else {
+    for (let i = 6; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function parseTags(value: string): string[] {
@@ -77,8 +108,10 @@ export function parseNote(raw: string, fallbackTitle: string, fallbackTime: numb
 
   const deletedFrom = fields.get('deleted_from');
   const deletedAt = fields.get('deleted_at');
+  const noteId = fields.get('id');
 
   return {
+    id: noteId ? unquote(noteId) : undefined,
     title: fields.has('title') ? unquote(fields.get('title') as string) : fallbackTitle,
     created: toTime(fields.get('created'), fallbackTime),
     updated: toTime(fields.get('updated'), fallbackTime),
@@ -90,13 +123,13 @@ export function parseNote(raw: string, fallbackTitle: string, fallbackTime: numb
 }
 
 export function serializeNote(meta: NoteMeta, body: string): string {
-  const lines = [
-    DELIM,
-    `title: ${quote(meta.title)}`,
+  const lines = [DELIM, `title: ${quote(meta.title)}`];
+  if (meta.id) lines.push(`id: ${quote(meta.id)}`);
+  lines.push(
     `created: ${meta.created}`,
     `updated: ${meta.updated}`,
     `tags: [${meta.tags.map(quote).join(', ')}]`,
-  ];
+  );
   if (meta.deleted_from) lines.push(`deleted_from: ${quote(meta.deleted_from)}`);
   if (meta.deleted_at) lines.push(`deleted_at: ${meta.deleted_at}`);
   lines.push(DELIM);

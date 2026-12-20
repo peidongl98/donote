@@ -9,19 +9,23 @@
  * 所以 Markdown 语法、表格、公式、图片、`[[…]]` 链接的行为和桌面完全一致，
  * 不同的只是「怎么够得着这些命令」。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { decodeId, notesApi } from '@/storage/notes';
+import { lookupTitle } from '@/utils/note-title';
+import { createLatest } from '@/utils/latest';
 import { useUiStore } from '@/stores/ui';
 import { pickImage } from '@/services/pick-image';
 import { uploadAttachment } from '@/services/attachments';
 import { runOptimistic } from '@/services/optimistic';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
+import { nativeIme, syncNativeIme } from './keyboard';
 import {
   insertHr,
   insertMath,
   insertTable,
+  insertWikilink,
   redo,
   setHeading,
   toggleBlockquote,
@@ -33,18 +37,27 @@ import {
 } from '@/components/editor/commands';
 import type { Editor } from '@milkdown/kit/core';
 import MSheet, { type SheetItem } from './MSheet.vue';
+import MSharePanel from './MSharePanel.vue';
+import MOffline from './MOffline.vue';
+import { isOfflineError } from './offline';
 
 const route = useRoute();
 const router = useRouter();
 const ui = useUiStore();
 
-const id = computed(() => String(route.params.id ?? ''));
+/**
+ * 当前这篇的 id。改名时文件会换路径：先改这里再 replace 路由，
+ * 这样路由 watcher 认得出「这是自己改名」，不会当成换了一篇重新读。
+ */
+const noteId = ref(String(route.params.id ?? ''));
 const title = ref('');
 const content = ref('');
 const mode = ref<'wysiwyg' | 'source'>('wysiwyg');
 const titleIndex = ref<Record<string, string>>({});
 const status = ref<'idle' | 'saving' | 'saved'>('idle');
 const loading = ref(true);
+/** 打开失败的原因：offline = 本机没副本且连不上；other = 其他错误 */
+const loadError = ref<'' | 'offline' | 'other'>('');
 
 const editorRef = ref<InstanceType<typeof NoteEditor> | null>(null);
 const commands = computed(() => editorRef.value?.state);
@@ -53,22 +66,42 @@ const ed = (): Editor | null => editorRef.value?.getEditor() ?? null;
 
 /* ------------------------------ 读取 ------------------------------ */
 
-async function load(): Promise<void> {
+const indexLatest = createLatest();
+async function loadIndex(): Promise<void> {
+  const token = indexLatest.begin();
   try {
-    const res = await notesApi.get(id.value);
+    const index = await notesApi.titleIndex();
+    if (indexLatest.isLatest(token)) titleIndex.value = index;
+  } catch {
+    if (indexLatest.isLatest(token)) titleIndex.value = {};
+  }
+}
+
+const loadLatest = createLatest();
+/**
+ * @param keepPlaceholder 重试时保留占位（按钮显示「正在重试…」），不要在请求途中闪回空白编辑器
+ */
+async function load(keepPlaceholder = false): Promise<void> {
+  const token = loadLatest.begin();
+  if (!keepPlaceholder) loadError.value = '';
+  loading.value = true;
+  try {
+    const res = await notesApi.get(noteId.value);
+    // 换篇只认最后一次：旧篇的慢响应不许写进刚打开的新篇（写进去会被当成新篇内容存掉）
+    if (!loadLatest.isLatest(token)) return;
     title.value = res.note.title;
     content.value = res.note.content;
-  } catch {
-    ui.toast('这篇笔记打不开');
-    await router.replace('/m');
+    loadError.value = '';
+  } catch (err) {
+    if (!loadLatest.isLatest(token)) return;
+    title.value = '';
+    content.value = '';
+    dirty = false;
+    loadError.value = isOfflineError(err) ? 'offline' : 'other';
   } finally {
-    loading.value = false;
+    if (loadLatest.isLatest(token)) loading.value = false;
   }
-  try {
-    titleIndex.value = await notesApi.titleIndex();
-  } catch {
-    titleIndex.value = {};
-  }
+  if (!loadError.value) void loadIndex();
 }
 
 /* ------------------------------ 保存 ------------------------------ */
@@ -98,13 +131,22 @@ async function flush(): Promise<void> {
   dirty = false;
   saving = true;
   status.value = 'saving';
+  const sentTitle = title.value;
   try {
-    const res = await notesApi.update(id.value, {
+    const res = await notesApi.update(noteId.value, {
       title: title.value.trim() || '无标题笔记',
       content: content.value,
     });
-    // 改标题会连带改文件名（也就是路由 id），不跟上就会继续往旧路径写
-    if (res.note && res.note.id !== id.value) await router.replace(`/m/edit/${res.note.id}`);
+    if (res.note) {
+      // 文件名非法字符被替换 / 查重补了后缀：输入框显示落盘的最终标题
+      if (title.value === sentTitle && res.note.title !== title.value) title.value = res.note.title;
+      // 改标题会连带改文件名（也就是路由 id），不跟上就会继续往旧路径写
+      if (res.note.id !== noteId.value) {
+        noteId.value = res.note.id;
+        await router.replace(`/m/edit/${res.note.id}`);
+      }
+      if (res.note.title !== sentTitle) void loadIndex();
+    }
     status.value = 'saved';
   } catch {
     dirty = true;
@@ -136,27 +178,31 @@ function schedule(): void {
  */
 function editTitle(event: Event): void {
   title.value = (event.target as HTMLInputElement).value;
-  if (!loading.value) schedule();
+  if (!loading.value && !loadError.value) schedule();
 }
 
 function editContent(next: string): void {
   content.value = next;
-  if (!loading.value) schedule();
+  if (!loading.value && !loadError.value) schedule();
 }
 
 /* ------------------------------ 键盘让位 ------------------------------ */
 
 /**
  * 鸿蒙/安卓的软键盘默认盖在页面上而不是压缩视口，底部工具条会被埋掉。
- * visualViewport 的高度差就是键盘高度，用它把工具条抬起来。
+ * 两个键盘高度来源取大者：
+ *   - visualViewport 的高度差（鸿蒙 ArkWeb / 浏览器，vv 会缩）；
+ *   - 安卓壳原生 IME 高度（Tauri WebView 弹键盘时 vv 不缩，靠 MainActivity 推/拉，见 keyboard.ts）。
  */
 const kb = ref(0);
 
 function onViewport(): void {
   const vv = window.visualViewport;
-  if (!vv) return;
-  kb.value = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  const vvKb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+  kb.value = Math.max(vvKb, nativeIme.value);
 }
+
+watch(nativeIme, () => onViewport());
 
 /* ------------------------------ 命令 ------------------------------ */
 
@@ -176,7 +222,7 @@ function image(): void {
     const picked = await pickImage();
     if (!picked) return;
     try {
-      const { url } = await uploadAttachment(decodeId(id.value), picked.name, picked.data);
+      const { url } = await uploadAttachment(decodeId(noteId.value), picked.name, picked.data);
       await editorRef.value?.placeImage(url, picked.name.replace(/\.[^.]+$/, '') || '图片');
     } catch {
       ui.toast('图片没插进去');
@@ -185,6 +231,9 @@ function image(): void {
 }
 
 const more = ref(false);
+const shareOpen = ref(false);
+const shareTitle = ref('');
+const shareContent = ref('');
 const moreItems = computed<SheetItem[]>(() => [
   { key: 'undo', label: '撤销' },
   { key: 'redo', label: '重做' },
@@ -192,6 +241,8 @@ const moreItems = computed<SheetItem[]>(() => [
   { key: 'code', label: '代码块' },
   { key: 'table', label: '插入表格' },
   { key: 'math', label: '插入公式' },
+  { key: 'link', label: '链接到笔记' },
+  { key: 'share', label: '分享与导出' },
   { key: mode.value === 'wysiwyg' ? 'source' : 'wysiwyg', label: mode.value === 'wysiwyg' ? '切到源码模式' : '切回所见即所得' },
   { key: 'delete', label: '删除这篇笔记', danger: true },
 ]);
@@ -205,6 +256,13 @@ async function onMore(key: string): Promise<void> {
   else if (key === 'code') toggleCodeBlock(editor, commands.value?.codeBlock ?? false);
   else if (key === 'table') insertTable(editor);
   else if (key === 'math') insertMath(editor);
+  else if (key === 'link') insertWikilink(editor, '');
+  else if (key === 'share') {
+    await flush();
+    shareTitle.value = title.value.trim() || '无标题笔记';
+    shareContent.value = content.value;
+    shareOpen.value = true;
+  }
   else if (key === 'source') mode.value = 'source';
   else if (key === 'wysiwyg') mode.value = 'wysiwyg';
   else if (key === 'delete') {
@@ -215,8 +273,8 @@ async function onMore(key: string): Promise<void> {
       timer = null;
     }
     runOptimistic({
-      paths: [decodeId(id.value)],
-      run: () => notesApi.remove(id.value),
+      paths: [decodeId(noteId.value)],
+      run: () => notesApi.remove(noteId.value),
       done: '已移入回收站',
       fail: '删除失败，条目已恢复',
     });
@@ -226,13 +284,15 @@ async function onMore(key: string): Promise<void> {
 
 /* ------------------------------ 笔记链接 ------------------------------ */
 
-async function openWikilink(name: string, exists: boolean): Promise<void> {
-  if (exists && titleIndex.value[name]) {
-    await router.push(`/m/edit/${titleIndex.value[name]}`);
+async function openWikilink(name: string): Promise<void> {
+  const target = lookupTitle(titleIndex.value, name);
+  if (target) {
+    await router.push(`/m/edit/${target}`);
     return;
   }
   try {
     const res = await notesApi.create({ title: name });
+    titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
     await router.push(`/m/edit/${res.note.id}`);
   } catch {
     ui.toast('创建失败');
@@ -240,10 +300,10 @@ async function openWikilink(name: string, exists: boolean): Promise<void> {
 }
 
 async function createNote(name: string): Promise<void> {
-  if (titleIndex.value[name]) return;
+  if (lookupTitle(titleIndex.value, name)) return;
   try {
     const res = await notesApi.create({ title: name });
-    titleIndex.value = { ...titleIndex.value, [name]: res.note.id };
+    titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
   } catch {
     /* 建不出来时正文里的 [[…]] 仍然有效，下次能再点 */
   }
@@ -257,16 +317,50 @@ async function back(): Promise<void> {
   goBack(router);
 }
 
+/** 系统返回 / 边缘侧滑：先关弹层（分享 / 更多），没有弹层才落盘并退出编辑页 */
+function onSystemBack(): void {
+  if (shareOpen.value) {
+    shareOpen.value = false;
+    return;
+  }
+  if (more.value) {
+    more.value = false;
+    return;
+  }
+  void back();
+}
+
+// 同一路由换参（点了 `[[…]]` 跳到另一篇）组件会被复用，必须自己先落盘旧稿再读新篇
+watch(
+  () => (route.name === 'm-edit' ? String(route.params.id ?? '') : ''),
+  async (next) => {
+    if (!next || next === noteId.value) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    await flush();
+    noteId.value = next;
+    dirty = false;
+    status.value = 'idle';
+    title.value = '';
+    content.value = '';
+    loadError.value = '';
+    await load();
+  },
+);
+
 onMounted(() => {
   void load();
-  // 侧滑和左上角返回箭头走同一段逻辑：先落盘再退
-  setBackHandler(back);
+  setBackHandler(onSystemBack);
+  syncNativeIme();
+  onViewport();
   window.visualViewport?.addEventListener('resize', onViewport);
   window.visualViewport?.addEventListener('scroll', onViewport);
 });
 
 onBeforeUnmount(() => {
-  clearBackHandler(back);
+  clearBackHandler(onSystemBack);
   window.visualViewport?.removeEventListener('resize', onViewport);
   window.visualViewport?.removeEventListener('scroll', onViewport);
   if (timer) {
@@ -287,11 +381,23 @@ onBeforeUnmount(() => {
       <span class="state">
         {{ status === 'saving' ? '保存中…' : status === 'saved' ? '已保存' : '' }}
       </span>
-      <button type="button" class="m-action" @click="back">完成</button>
+      <button type="button" class="m-action" @click="back">{{ loadError ? '返回' : '完成' }}</button>
     </header>
 
     <div class="m-body is-flush">
-      <div v-if="loading" class="m-empty">正在打开…</div>
+      <div v-if="loading && !loadError" class="m-empty">正在打开…</div>
+      <MOffline
+        v-else-if="loadError"
+        :title="loadError === 'offline' ? '离线时打不开这篇笔记' : '这篇笔记打不开'"
+        :description="
+          loadError === 'offline'
+            ? '这篇笔记还没有下载到本机，连上网络后点「重试」就能继续编辑。'
+            : '可能已被删除或移动，返回列表看看其它笔记。'
+        "
+        :retrying="loading"
+        @retry="load(true)"
+        @back="back"
+      />
       <template v-else>
         <input :value="title" class="m-title" placeholder="无标题笔记" aria-label="笔记标题" @input="editTitle" />
         <NoteEditor
@@ -309,7 +415,7 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div class="m-tools">
+    <div v-if="!loadError" class="m-tools">
       <button type="button" class="tool" :class="{ on: commands && commands.heading > 0 }" @click="heading">
         {{ headingLabel }}
       </button>
@@ -352,6 +458,13 @@ onBeforeUnmount(() => {
     </div>
 
     <MSheet :open="more" title="更多" :items="moreItems" @pick="onMore" @close="more = false" />
+    <MSharePanel
+      :open="shareOpen"
+      :note-id="noteId"
+      :title="shareTitle"
+      :content="shareContent"
+      @close="shareOpen = false"
+    />
   </div>
 </template>
 
@@ -369,6 +482,12 @@ onBeforeUnmount(() => {
   padding-right: 6px;
   font-size: 13px;
   color: var(--text-2);
+  animation: m-state-in var(--m-dur-2) var(--m-ease-out);
+}
+@keyframes m-state-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .m-edit .m-body {
@@ -401,9 +520,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   padding: 6px 8px calc(6px + var(--safe-bottom, 0px));
-  background: color-mix(in srgb, var(--bg, var(--surface)) 94%, transparent);
-  backdrop-filter: blur(18px);
-  border-top: 1px solid color-mix(in srgb, var(--surface-border) 60%, transparent);
+  background: color-mix(in srgb, var(--bg, var(--surface)) 97%, transparent);
+  border-top: 1px solid var(--m-card-line);
   transition: bottom 120ms ease-out;
 }
 

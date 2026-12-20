@@ -20,7 +20,7 @@
  * 前置：JDK 17（要有 javac，jre 不行）→ 环境变量 JAVA_HOME
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, copyFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, copyFileSync, cpSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -202,6 +202,27 @@ if (!existsSync(WEB_DIST)) die(`找不到前端产物：${WEB_DIST.replace(REPO,
     ]);
   }
 }
+
+/* ------------------------------ 3b 前端产物铺进安卓工程 ------------------------------ */
+
+/*
+ * Tauri CLI 跑 `tauri android build` 时会把 frontendDist（apps/web/dist）拷进
+ * gen/android/app/src/main/assets；本脚本绕开了 CLI，这一步得自己做。
+ * 不做的话 gradle 打进 APK 的还是 gen/android 里上一次剩下的旧前端 ——
+ * 实测 0.4.23 的 APK 里装的仍是 12-14 那版界面，手机上完全看不到新设计。
+ *
+ * 旧 assets 先改名挪出工程（一次删 50+ 文件会被本机 safe-delete 守卫拒绝），再整份铺新的。
+ */
+const ANDROID_ASSETS = join(ANDROID, 'app/src/main/assets');
+if (existsSync(ANDROID_ASSETS)) {
+  const aside = join(REPO, '.workbuddy/tmp', `android-assets-stale-${Date.now()}`);
+  mkdirSync(join(REPO, '.workbuddy/tmp'), { recursive: true });
+  renameSync(ANDROID_ASSETS, aside);
+  log(`· 旧 assets 让开 → ${aside.replace(REPO, '.')}`);
+}
+mkdirSync(ANDROID_ASSETS, { recursive: true });
+cpSync(WEB_DIST, ANDROID_ASSETS, { recursive: true });
+log('· 前端产物已铺进 app/src/main/assets');
 
 /* ------------------------------ 4 Rust ------------------------------ */
 

@@ -192,6 +192,11 @@ export interface StorageAdapter {
   list(path: string, options?: ListOptions): Promise<DirEntry[]>;
   /** 创建单层目录。已存在视为成功 */
   mkdir(path: string): Promise<void>;
+  /**
+   * 本地索引里是否已经有这个条目（不碰网络）。只有带缓存的实现提供；
+   * 调用方拿它做「改名前先看目标在不在」这类前置校验，免得为了一个存在性判断排队等请求。
+   */
+  localExists?(path: string): boolean;
   /** 逐级创建目录，等价于对每一级连续调用 mkdir。业务层建深层路径时用 */
   ensureDir(path: string): Promise<void>;
 

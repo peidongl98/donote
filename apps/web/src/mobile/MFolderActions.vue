@@ -45,14 +45,17 @@ watch(
   },
 );
 
-const menuItems: SheetItem[] = [
+const isPage = computed(() => !!props.folder?.page_id);
+
+const menuItems = computed<SheetItem[]>(() => [
   { key: 'newNote', label: '在此新建笔记' },
+  { key: 'newPage', label: '新建子页面' },
   { key: 'newSub', label: '新建子文件夹' },
   { key: 'rename', label: '重命名' },
   { key: 'move', label: '移动到文件夹' },
   { key: 'select', label: '多选' },
-  { key: 'remove', label: '删除文件夹', danger: true },
-];
+  { key: 'remove', label: isPage.value ? '删除页面（含子项）' : '删除文件夹', danger: true },
+]);
 
 const removeItems: SheetItem[] = [{ key: 'confirm', label: '连同内容移入回收站', danger: true }];
 
@@ -64,24 +67,28 @@ const inputOpen = computed(
 );
 
 const sheetTitle = computed(() => {
-  if (mode.value === 'move') return '移动文件夹到';
+  if (mode.value === 'move') return isPage.value ? '移动页面到' : '移动文件夹到';
   if (mode.value === 'remove') return `删除「${props.folder?.name || ''}」？`;
   return props.folder?.name || '文件夹';
 });
 
 const sheetItems = computed<SheetItem[]>(() => {
-  if (mode.value === 'menu') return menuItems;
+  if (mode.value === 'menu') return menuItems.value;
   if (mode.value === 'move') return moveItems.value;
   if (mode.value === 'remove') return removeItems;
   return [];
 });
 
-const inputTitle = computed(() => (mode.value === 'newSub' ? '新建子文件夹' : '重命名文件夹'));
+const inputTitle = computed(() => {
+  if (mode.value === 'newSub') return '新建子文件夹';
+  return isPage.value ? '重命名页面' : '重命名文件夹';
+});
 const inputInitial = computed(() => (mode.value === 'rename' ? props.folder?.name || '' : ''));
 
 function onPick(key: string): void {
   if (mode.value === 'menu') {
     if (key === 'newNote') void createNote();
+    else if (key === 'newPage') void createPage();
     else if (key === 'newSub') mode.value = 'newSub';
     else if (key === 'rename') mode.value = 'rename';
     else if (key === 'move') void openMove();
@@ -115,6 +122,22 @@ async function createNote(): Promise<void> {
     await router.push(`/m/edit/${res.note.id}`);
   } catch (err) {
     ui.toast(err instanceof DavError ? err.message : '新建失败，稍后再试');
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 新建子页面（目录 + index.md）：落在该目录下，与桌面侧栏一致 */
+async function createPage(): Promise<void> {
+  const folder = props.folder;
+  if (!folder || busy.value) return;
+  busy.value = true;
+  try {
+    const res = await notesApi.createPage({ parent_dir: decodeId(folder.id) });
+    emit('close');
+    await router.push(`/m/edit/${res.note.id}`);
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '新建子页面失败，稍后再试');
   } finally {
     busy.value = false;
   }

@@ -378,7 +378,10 @@ export class WebdavAdapter implements StorageAdapter {
     if (res.status !== 200 && res.status !== 201 && res.status !== 204) {
       throw new StorageError('other', `保存失败（HTTP ${res.status}）`, res.status);
     }
-    return { etag: '', mtime: Date.now() };
+    // 服务端返回的 ETag 是下一轮冲突检测的基线（与 PROPFIND 的 getetag 同格式：去引号）
+    const rawEtag = res.headers.get('etag') ?? '';
+    const tag = rawEtag.trim().replace(/^"(.*)"$/, '$1');
+    return { etag: tag, mtime: Date.now() };
   }
 
   async delete(path: string): Promise<void> {

@@ -30,6 +30,7 @@ import WikilinkMenu from './WikilinkMenu.vue';
 import MermaidPanel from './MermaidPanel.vue';
 import MathPanel from './MathPanel.vue';
 import MarkdownView from '@/components/MarkdownView.vue';
+import { lookupTitle } from '@/utils/note-title';
 import './editor.css';
 
 const props = withDefaults(
@@ -136,7 +137,7 @@ function report(markdown: string): void {
  * `props.titleIndex`，索引更新后由下面那个 watcher 发一次空事务让 decorations 重算。
  */
 const wikilink: WikilinkHandlers = {
-  resolve: (name) => props.titleIndex[name] ?? null,
+  resolve: (name) => lookupTitle(props.titleIndex, name),
   open: (name, exists) => emit('open-wikilink', name, exists),
 };
 
@@ -327,7 +328,12 @@ defineExpose({
         @input="onSourceInput"
       />
       <div class="source-preview" aria-label="Markdown 预览">
-        <MarkdownView :source="modelValue" empty="左边写点什么，这里就会出来" />
+        <MarkdownView
+          :source="modelValue"
+          :title-index="titleIndex"
+          empty="左边写点什么，这里就会出来"
+          @open-wikilink="(name, exists) => emit('open-wikilink', name, exists)"
+        />
       </div>
     </div>
 

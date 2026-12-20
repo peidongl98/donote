@@ -36,13 +36,16 @@ import type {
 import { StorageError } from '@/services/storage';
 import { inBackoff } from '@/storage/backoff';
 import type { CacheStore } from './store';
+import type { OutboxOp } from './outbox';
 import {
+  binaryFile,
   emptyMeta,
   loadFolders,
   loadMeta,
   noteFile,
   saveFolders,
   saveMeta,
+  type AttachmentRow,
   type CacheMeta,
   type NoteRow,
 } from './meta';
@@ -72,6 +75,17 @@ function lastSegment(rel: string): string {
 /** 请求根本没发出去 = 离线。只有这一类错误才有资格走缓存兜底 */
 function isOffline(error: unknown): boolean {
   return error instanceof StorageError && error.code === 'unreachable';
+}
+
+/**
+ * 这次写入失败要不要排进补传队列（离线 / 限流 / 服务端暂时不可用）。
+ * 401 / 403 / 4xx 这类「再试也不会成」的错误不排队，照实抛给界面。
+ */
+function isQueueable(error: unknown): boolean {
+  if (inBackoff()) return true;
+  if (!(error instanceof StorageError)) return false;
+  if (error.code === 'unreachable' || error.code === 'rate_limited') return true;
+  return error.status === 0 || error.status === 429 || error.status >= 500;
 }
 
 /** 同一目录多久不重复校验。太短会把限流额度烧在反复切页上；跨进程保留，重开应用也算数 */
@@ -108,6 +122,12 @@ export class CachedStorage implements StorageAdapter {
   private checking = 0;
   private netHandler: (() => void) | null = null;
   private lifeHandler: (() => void) | null = null;
+  /** 结构变更出站队列：本地已改、云端待补发。按 seq 先进先出 */
+  private outbox: OutboxOp[] = [];
+  private outboxSeq = 0;
+  private outboxDraining: Promise<boolean> | null = null;
+  /** 后台有人等活了就敲一下（BackgroundWork 挂的），不用等 5 秒心跳 */
+  private wake: (() => void) | null = null;
 
   constructor(
     private inner: StorageAdapter,
@@ -118,7 +138,12 @@ export class CachedStorage implements StorageAdapter {
     this.ready = this.hydrate().then(() => {
       this.watchNetwork();
       this.watchLifecycle();
+      if (this.outbox.length) this.wake?.();
     });
+  }
+
+  setWake(fn: () => void): void {
+    this.wake = fn;
   }
 
   private async hydrate(): Promise<void> {
@@ -127,6 +152,87 @@ export class CachedStorage implements StorageAdapter {
     for (const folder of folders.items) this.folders.add(folder);
     for (const folder of folders.listed) this.listed.add(folder);
     for (const [dir, at] of Object.entries(folders.checked)) this.checkedAt.set(dir, at);
+    try {
+      const raw = await this.store.read('outbox.json');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      if (Array.isArray(parsed)) {
+        this.outbox = parsed.filter(
+          (op): op is OutboxOp =>
+            !!op &&
+            typeof op === 'object' &&
+            typeof (op as OutboxOp).seq === 'number' &&
+            ['move', 'delete', 'mkdir', 'put'].includes((op as OutboxOp).kind),
+        );
+        this.outboxSeq = this.outbox.reduce((max, op) => Math.max(max, op.seq), 0);
+      }
+    } catch {
+      this.outbox = [];
+    }
+  }
+
+  private async persistOutbox(): Promise<void> {
+    try {
+      await this.store.write('outbox.json', JSON.stringify(this.outbox));
+    } catch {
+      // 出站队列写不进去不影响当前操作；页面退出前 flush 会再试
+    }
+  }
+
+  private enqueueOp(
+    op:
+      | { kind: 'move'; from: string; to: string; sourceKnown?: boolean }
+      | { kind: 'delete'; path: string }
+      | { kind: 'mkdir'; path: string }
+      | { kind: 'put'; path: string },
+  ): void {
+    const full = { ...op, seq: ++this.outboxSeq, at: Date.now() } as OutboxOp;
+    this.outbox.push(full);
+    void this.persistOutbox();
+    this.scheduleSave();
+    this.wake?.();
+  }
+
+  outboxCount(): number {
+    return this.outbox.length;
+  }
+
+  /** 本地索引里有没有这个路径（不碰网络） */
+  localExists(path: string): boolean {
+    if (this.meta.notes[path] || this.folders.has(path) || this.meta.attachments[path]) return true;
+    const prefix = path ? `${path}/` : '';
+    if (!prefix) return true;
+    return (
+      Object.keys(this.meta.notes).some((rel) => rel.startsWith(prefix)) ||
+      [...this.folders].some((dir) => dir.startsWith(prefix)) ||
+      Object.keys(this.meta.attachments).some((rel) => rel.startsWith(prefix))
+    );
+  }
+
+  /** 附件（二进制）的本地索引行；没有就建一个 */
+  private attachment(path: string): AttachmentRow {
+    let row = this.meta.attachments[path];
+    if (!row) {
+      row = { mtime: 0 };
+      this.meta.attachments[path] = row;
+    }
+    return row;
+  }
+
+  /** 把父目录链补进索引：新目录下的第一个附件写进来时，列目录也看得到它 */
+  private ensureParents(folder: string): void {
+    let acc = '';
+    for (const seg of folder.split('/').filter(Boolean)) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!this.folders.has(acc)) this.folders.add(acc);
+    }
+  }
+
+  private async removeBinary(rel: string): Promise<void> {
+    try {
+      await this.store.removeBytes(binaryFile(rel));
+    } catch {
+      // 二进制缓存删不掉不影响主流程
+    }
   }
 
   /* ------------------------------ 元数据维护 ------------------------------ */
@@ -176,6 +282,7 @@ export class CachedStorage implements StorageAdapter {
     this.queue = [];
     this.queued.clear();
     await this.persist();
+    await this.persistOutbox();
   }
 
   private async persist(): Promise<void> {
@@ -272,8 +379,13 @@ export class CachedStorage implements StorageAdapter {
   private watchNetwork(): void {
     if (typeof window === 'undefined' || this.netHandler) return;
     this.netHandler = (): void => {
-      if (navigator.onLine) this.invalidateChecks();
-      else this.markOffline();
+      if (navigator.onLine) {
+        this.invalidateChecks();
+        // 网络回来立刻踢一下后台：探一次连接，通了就马上补发出站队列（含离线插图的补传）
+        this.wake?.();
+      } else {
+        this.markOffline();
+      }
     };
     window.addEventListener('online', this.netHandler);
     window.addEventListener('offline', this.netHandler);
@@ -293,15 +405,29 @@ export class CachedStorage implements StorageAdapter {
     const row = this.row(rel);
     row.mtime = stat.mtime;
     row.etag = stat.etag;
+    row.remoteMtime = stat.mtime;
     row.dirty = false;
+    row.baseEtag = undefined;
+    row.baseMtime = undefined;
     this.scheduleSave();
+    this.notify();
   }
 
-  /** 冲突时选「保留本地」：把副本推上去，覆盖云端 */
+  /** 冲突时选「保留本地」：把副本直接推上去，覆盖云端 */
   async keepLocal(rel: string): Promise<void> {
     const body = await this.readCache(rel);
     if (body === null) return;
-    await this.write(rel, body);
+    const result = await this.inner.write(rel, body);
+    const row = this.row(rel);
+    row.dirty = false;
+    row.baseEtag = undefined;
+    row.baseMtime = undefined;
+    row.etag = result.etag || '';
+    row.remoteMtime = Date.now();
+    // 推上去的就是本地这份内容：保留本地时间戳，别让列表排序 / 摘要缓存键跟着推送时刻跳
+    this.markOnline();
+    this.scheduleSave();
+    this.notify();
   }
 
   /** 已缓存正文的笔记数 */
@@ -380,9 +506,33 @@ export class CachedStorage implements StorageAdapter {
 
   /* ------------------------------ 读 ------------------------------ */
 
-  /** 读原始字节：缓存层不掺和（图片是二进制，缓存只存文本），直接透传。 */
-  readBytes(path: string): Promise<ArrayBuffer> {
-    return this.inner.readBytes(path);
+  /**
+   * 读原始字节（附件 / 图片）：优先本地缓存副本（离线可读），没有就去云端取并顺手缓存。
+   */
+  async readBytes(path: string): Promise<ArrayBuffer> {
+    await this.ready;
+    let cached: ArrayBuffer | null = null;
+    try {
+      cached = await this.store.readBytes(binaryFile(path));
+    } catch {
+      cached = null;
+    }
+    if (cached !== null) return cached;
+    try {
+      const bytes = await this.inner.readBytes(path);
+      try {
+        await this.store.writeBytes(binaryFile(path), bytes);
+        this.attachment(path).mtime = Date.now();
+        this.scheduleSave();
+      } catch {
+        // 缓存写不进去不影响这次读取
+      }
+      this.markOnline();
+      return bytes;
+    } catch (error) {
+      if (isOffline(error)) this.markOffline();
+      throw error;
+    }
   }
 
   /**
@@ -401,6 +551,12 @@ export class CachedStorage implements StorageAdapter {
 
   async read(path: string, options?: ReadOptions): Promise<string> {
     await this.ready;
+
+    // 本地有未推送的修改：副本就是最新版，直接给（离线/在线都一样）
+    if (this.meta.notes[path]?.dirty) {
+      const local = await this.readCache(path);
+      if (local !== null) return local;
+    }
 
     if (options?.preferCache) {
       const cached = await this.readCache(path);
@@ -439,17 +595,28 @@ export class CachedStorage implements StorageAdapter {
     if (this.inflight.has(path)) return;
     this.inflight.add(path);
     try {
+      // 本地有未推的改动：副本就是最新版，别拿云端旧版来覆盖它
+      if (this.row(path).dirty) return;
       const stat = await this.inner.stat(path);
       const row = this.row(path);
       this.markOnline();
       const same = row.etag && stat.etag ? row.etag === stat.etag : sameSecond(row.mtime, stat.mtime);
-      // 顺手把本地记的指纹校正成服务端的值（本地写入留下的是毫秒值）
-      row.mtime = stat.mtime;
-      row.etag = stat.etag;
       if (same) {
+        /*
+         * 内容没变：只补指纹，mtime 保留本地时间。
+         * 服务端的 mtime 是「云端文件的最后写入时刻」，本地这份是「用户改它的时刻」——
+         * 两者只差几秒，但摘要缓存按 mtime 认版本，把本地时间换成服务端时间会让
+         * 刚改完的笔记在列表里摘要变空，更新时间也跟着跳。
+         */
+        if (!row.etag) row.etag = stat.etag;
+        row.remoteMtime = stat.mtime;
         this.scheduleSave();
         return;
       }
+      // 对方换过版本：换成云端的时间与指纹，随后重新拉正文
+      row.mtime = stat.mtime;
+      row.etag = stat.etag;
+      row.remoteMtime = stat.mtime;
       const text = await this.inner.read(path);
       await this.writeCache(path, text);
       this.notifyData();
@@ -463,36 +630,100 @@ export class CachedStorage implements StorageAdapter {
 
   /* ------------------------------ 写 ------------------------------ */
 
+  /**
+   * 写正文：本地副本与索引先到位、立刻返回，云端由后台按 dirty 队列补推。
+   *
+   * 只有在「没网」时才标 dirty 是旧模型；现在在线也走同一条路 —— 界面不用为一个 PUT
+   * 排 3.2 秒的队，冲突检测仍用改动前抓下的云端指纹（baseEtag / baseMtime）。
+   * 二进制（图片）不缓存，仍走云端直写。
+   */
   async write(path: string, content: WriteContent, etag?: string): Promise<WriteResult> {
     await this.ready;
+    if (typeof content !== 'string') {
+      return this.writeBinary(path, content, etag);
+    }
+    await this.writeCache(path, content);
+    const row = this.row(path);
+    if (!row.dirty) {
+      row.baseEtag = row.etag || '';
+      // 基线取「云端那一版」的时间，不取本地内容时刻：推送排队可能让服务端 mtime 晚好几秒
+      row.baseMtime = row.remoteMtime ?? row.mtime ?? 0;
+    }
+    row.dirty = true;
+    row.etag = '';
+    row.mtime = Date.now();
+    row.folder = parentOf(path);
+    if (path.toLowerCase().endsWith('.md')) {
+      const name = lastSegment(path);
+      const isPage = name.toLowerCase() === 'index.md' && path.includes('/');
+      row.title = isPage ? lastSegment(row.folder) : stemOf(name);
+    }
+    // 父目录链补进索引：新目录下的第一篇直接写进来时，列目录也看得到它
+    let acc = '';
+    for (const seg of row.folder.split('/').filter(Boolean)) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!this.folders.has(acc)) this.folders.add(acc);
+    }
+    this.scheduleSave();
+    this.notify();
+    this.wake?.();
+    return { etag: '', mtime: row.mtime };
+  }
+
+  /**
+   * 写附件（二进制）。
+   *
+   * 先把字节落到本地缓存（浏览器 IndexedDB / 端上缓存目录）并记进附件索引，
+   * 这样离线 / 弱网时插图不再失败：云端写不进去（离线、限流、5xx）就把这次写入
+   * 排进 outbox 的 `put`，由后台补传。在线能写成时仍直接写云端，行为与原来一致。
+   */
+  private async writeBinary(path: string, content: Blob | ArrayBuffer, etag?: string): Promise<WriteResult> {
+    const buffer = content instanceof Blob ? await content.arrayBuffer() : content;
+    const now = Date.now();
+    let cached = true;
     try {
-      const result = await this.inner.write(path, content, etag);
-      if (typeof content === 'string') {
-        await this.writeCache(path, content);
-        const row = this.row(path);
-        row.dirty = false;
-        // 本地刚写过，手上的 etag 已经不作数：清掉，等下一轮 PROPFIND 领新的
-        row.etag = '';
-        if (result.mtime) row.mtime = result.mtime;
-        this.scheduleSave();
+      await this.store.writeBytes(binaryFile(path), buffer);
+    } catch {
+      cached = false;
+    }
+    if (cached) {
+      this.attachment(path).mtime = now;
+      this.ensureParents(parentOf(path));
+      this.scheduleSave();
+      this.notify();
+    }
+
+    const enqueue = (): WriteResult => {
+      if (!cached) {
+        throw new StorageError('other', '附件没能存进本地缓存，稍后再试');
       }
+      this.enqueueOp({ kind: 'put', path });
+      return { etag: '', mtime: now };
+    };
+
+    if (this.offline || inBackoff()) return enqueue();
+
+    try {
+      // 先把前面排着的本地结构变更（建目录 / 改名）补到云端，否则往云端还没建出来的目录里写会 409
+      await this.drainOutbox();
+      if (this.offline) return enqueue();
+      await this.inner.ensureDir(parentOf(path));
+      const result = await this.inner.write(path, buffer, etag);
       this.markOnline();
       return result;
     } catch (error) {
-      // 断网时把正文留在本地，标 dirty，恢复联网后再推
-      if (typeof content === 'string' && isOffline(error)) {
-        const now = Date.now();
-        await this.writeCache(path, content);
-        const row = this.row(path);
-        row.dirty = true;
-        row.mtime = now;
-        this.scheduleSave();
-        this.markOffline();
-        // markOffline 只在状态翻转时通知，第一次断网之后 dirty 再变就传不出去
-        this.notify();
-        return { etag: '', mtime: now };
+      if (!cached || !isQueueable(error)) {
+        if (cached) {
+          // 没排上队（例如账号失效）：把刚记的本地附件撤掉，别留下一条传不上去的幽灵
+          delete this.meta.attachments[path];
+          await this.removeBinary(path);
+          this.scheduleSave();
+          this.notify();
+        }
+        throw error;
       }
-      throw error;
+      if (isOffline(error)) this.markOffline();
+      return enqueue();
     }
   }
 
@@ -510,13 +741,19 @@ export class CachedStorage implements StorageAdapter {
     if (options?.fresh) return this.fetchDir(path);
     const cached = this.cachedEntries(path);
     if (cached.length || this.listed.has(path)) {
-      this.enqueue(path);
+      if (!this.offline) this.enqueue(path);
       return cached;
     }
+    // 离线时，本地索引里认识这个目录（建过 / 列过父级）就直接给本地视图，
+    // 不为列一层目录把「离线插图」之类的写操作卡死
+    if (this.offline && this.folders.has(path)) return cached;
     try {
       return await this.fetchDir(path);
     } catch (error) {
-      if (isOffline(error)) this.markOffline();
+      if (isOffline(error)) {
+        this.markOffline();
+        if (this.folders.has(path)) return cached;
+      }
       throw error;
     }
   }
@@ -562,6 +799,63 @@ export class CachedStorage implements StorageAdapter {
     }
   }
 
+  /* ------------------------------ 本地未同步状态保护 ------------------------------ */
+
+  /** 云端列表里还带着、但本地已经删掉 / 搬走的路径：对账时不能把它们复活 */
+  private pendingGone(rel: string): boolean {
+    if (!this.outbox.length) return false;
+    for (const op of this.outbox) {
+      const gone = op.kind === 'delete' ? op.path : op.kind === 'move' ? op.from : '';
+      if (gone && (rel === gone || rel.startsWith(`${gone}/`))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 按出站队列推演一个路径在本地的最终存在性（attach / 空目录这类不进 meta 的路径）。
+   * 顺序扫描、后面的操作覆盖前面的：先搬到 A 再搬到 B，A 应判为已不在。
+   */
+  private outboxState(path: string): 'exists' | 'gone' | 'unknown' {
+    if (!this.outbox.length) return 'unknown';
+    const under = (child: string, parent: string): boolean =>
+      child === parent || child.startsWith(`${parent}/`);
+    let state: 'exists' | 'gone' | 'unknown' = 'unknown';
+    for (const op of this.outbox) {
+      if (op.kind === 'mkdir') {
+        if (under(op.path, path)) state = 'exists';
+      } else if (op.kind === 'put') {
+        if (op.path === path) state = 'exists';
+      } else if (op.kind === 'delete') {
+        if (under(path, op.path)) state = 'gone';
+      } else {
+        if (under(path, op.to)) {
+          if (op.sourceKnown !== false) state = 'exists';
+        } else if (under(path, op.from)) {
+          state = 'gone';
+        }
+      }
+    }
+    return state;
+  }
+
+  /** 本地刚写 / 刚建 / 刚搬到的路径：云端列表暂时还没有，对账时不能删掉它们 */
+  private pendingNew(rel: string): boolean {
+    if (this.meta.notes[rel]?.dirty) return true;
+    if (!this.outbox.length) return false;
+    for (const op of this.outbox) {
+      const dest =
+        op.kind === 'move'
+          ? op.to
+          : op.kind === 'mkdir'
+            ? op.path
+            : op.kind === 'put'
+              ? parentOf(op.path)
+              : '';
+      if (dest && (rel === dest || rel.startsWith(`${dest}/`))) return true;
+    }
+    return false;
+  }
+
   /**
    * 用一次 PROPFIND 的结果给这一层的索引对账：
    *   新出现 / 指纹变了的 → 写进索引；
@@ -573,6 +867,8 @@ export class CachedStorage implements StorageAdapter {
     const seen = new Set<string>();
 
     for (const entry of entries) {
+      // 本地刚删 / 刚搬走、云端还没收到指令：旧条目不能被加回来
+      if (this.pendingGone(entry.path)) continue;
       seen.add(entry.path);
       if (entry.isDirectory) {
         if (!this.folders.has(entry.path)) {
@@ -604,8 +900,14 @@ export class CachedStorage implements StorageAdapter {
         }
         // 同上：dirty 行的 mtime / etag 是本地改动前那一版云端的样子，不能被对账盖掉
         if (!row.dirty) {
-          row.mtime = mtime;
+          /*
+           * 只有对方真换过版本（指纹不同）或本地还没有时间时，才采用服务端 mtime。
+           * 指纹一致 = 内容就是本地这份（刚推送完 / 刚校正过），保留本地时间：
+           * 摘要缓存按 mtime 认版本，mtime 一抖列表里那条的摘要就空了。
+           */
+          if (remoteChanged || !row.mtime) row.mtime = mtime;
           row.etag = etag;
+          row.remoteMtime = mtime;
         }
         changed = true;
       }
@@ -629,6 +931,8 @@ export class CachedStorage implements StorageAdapter {
       };
       for (const rel of Object.keys(this.meta.notes)) {
         if (directChild(rel) && !seen.has(rel)) {
+          // 本地刚写但还没推上去（dirty / 出站队列里）：不能按旧列表删掉
+          if (this.pendingNew(rel)) continue;
           // 云端已经没有这条了：索引条目和**本地副本**一起清。
           // 以前只删索引、把副本留着（指望断网时还能看到旧内容），代价是回归测试往真网盘写的
           // 夹具在云端删掉之后，本地缓存里永远留一份既不在索引、界面上也看不见的孤儿
@@ -641,6 +945,7 @@ export class CachedStorage implements StorageAdapter {
       }
       for (const folder of [...this.folders]) {
         if (directChild(folder) && !seen.has(folder)) {
+          if (this.pendingNew(folder)) continue;
           this.folders.delete(folder);
           // 目录要整棵清，否则留下一个空壳
           void this.store.remove(noteFile(folder));
@@ -674,10 +979,39 @@ export class CachedStorage implements StorageAdapter {
       out.push({ name: rest, path: folder, isDirectory: true });
     }
 
+    // 附件目录（.assets）里的二进制条目不在 meta.notes 里，单独从附件索引补上
+    for (const rel of Object.keys(this.meta.attachments)) {
+      if (!rel.startsWith(prefix)) continue;
+      const rest = rel.slice(prefix.length);
+      if (!rest || rest.includes('/')) continue;
+      out.push({ name: rest, path: rel, isDirectory: false, mtime: this.meta.attachments[rel].mtime, etag: '' });
+    }
+
     return out;
   }
 
   async stat(path: string): Promise<FileStat> {
+    await this.ready;
+    // 本地索引已经知道这个路径：直接给本地答案（exists/pathExists 不再为一次存在性判断排队）
+    const localRow = this.meta.notes[path];
+    if (localRow) {
+      return { path, size: 0, mtime: localRow.mtime, isDirectory: false, etag: localRow.etag };
+    }
+    if (this.folders.has(path)) {
+      return { path, size: 0, mtime: 0, isDirectory: true, etag: '' };
+    }
+    const attachment = this.meta.attachments[path];
+    if (attachment && !this.pendingGone(path)) {
+      return { path, size: 0, mtime: attachment.mtime, isDirectory: false, etag: '' };
+    }
+    // 本地索引里没有的路径（附件 / 目录内文件）：看出站队列的最终状态
+    const state = this.outboxState(path);
+    if (state === 'exists') {
+      return { path, size: 0, mtime: Date.now(), isDirectory: false, etag: '' };
+    }
+    if (state === 'gone' || this.pendingGone(path)) {
+      throw new StorageError('not_found', '条目不存在', 404);
+    }
     try {
       const stat = await this.inner.stat(path);
       const row = this.row(path);
@@ -689,6 +1023,7 @@ export class CachedStorage implements StorageAdapter {
       if (!row.dirty) {
         row.mtime = stat.mtime;
         row.etag = stat.etag;
+        row.remoteMtime = stat.mtime;
       }
       this.scheduleSave();
       this.markOnline();
@@ -705,11 +1040,14 @@ export class CachedStorage implements StorageAdapter {
     }
   }
 
-  /* ------------------------------ 结构变更（不离线兜底） ------------------------------ */
+  /* ------------------------------ 结构变更（本地先改，云端走 outbox 补发） ------------------------------ */
 
   async delete(path: string): Promise<void> {
-    await this.inner.delete(path);
+    await this.ready;
     await this.forget(path);
+    this.enqueueOp({ kind: 'delete', path });
+    this.scheduleSave();
+    this.notify();
   }
 
   /**
@@ -727,6 +1065,12 @@ export class CachedStorage implements StorageAdapter {
       delete this.meta.notes[rel];
     }
     delete this.meta.notes[path];
+    // 附件（二进制）同样在子树里一起摘掉：索引行与本地缓存都清
+    for (const rel of Object.keys(this.meta.attachments)) {
+      if (rel !== path && !rel.startsWith(prefix)) continue;
+      delete this.meta.attachments[rel];
+      void this.store.removeBytes(binaryFile(rel)).catch(() => undefined);
+    }
     for (const dir of [...this.folders]) if (inSubtree(dir)) this.folders.delete(dir);
     for (const dir of [...this.listed]) if (inSubtree(dir)) this.listed.delete(dir);
 
@@ -744,9 +1088,13 @@ export class CachedStorage implements StorageAdapter {
   }
 
   async move(from: string, to: string): Promise<void> {
-    await this.inner.move(from, to);
+    await this.ready;
+    if (from === to) return;
+    const sourceKnown = this.localExists(from) || this.outboxState(from) === 'exists';
     await this.repath(from, to);
+    this.enqueueOp({ kind: 'move', from, to, sourceKnown });
     this.scheduleSave();
+    this.notify();
   }
 
   /**
@@ -777,6 +1125,24 @@ export class CachedStorage implements StorageAdapter {
       }
     }
 
+    // 附件（二进制）跟着路径走：索引行换键，已缓存的字节也搬到新键下
+    for (const rel of Object.keys(this.meta.attachments)) {
+      if (!inSubtree(rel)) continue;
+      const next = to + rel.slice(from.length);
+      const row = this.meta.attachments[rel];
+      delete this.meta.attachments[rel];
+      this.meta.attachments[next] = row;
+      try {
+        const bytes = await this.store.readBytes(binaryFile(rel));
+        if (bytes !== null) {
+          await this.store.writeBytes(binaryFile(next), bytes);
+          await this.store.removeBytes(binaryFile(rel));
+        }
+      } catch {
+        // 字节搬不过去走云端重新拉；索引已经指向新路径
+      }
+    }
+
     for (const set of [this.folders, this.listed]) {
       for (const dir of [...set]) {
         if (!inSubtree(dir)) continue;
@@ -790,31 +1156,173 @@ export class CachedStorage implements StorageAdapter {
   }
 
   async mkdir(path: string): Promise<void> {
-    await this.inner.mkdir(path);
-    if (path && !this.folders.has(path)) {
-      this.folders.add(path);
-      this.scheduleSave();
-    }
+    await this.ready;
+    if (!path || this.folders.has(path)) return;
+    this.folders.add(path);
+    // 刚建的空目录本地就知道是空的：记成「列过」，打开它不用先发一次 PROPFIND
+    this.listed.add(path);
+    this.enqueueOp({ kind: 'mkdir', path });
+    this.scheduleSave();
+    this.notify();
   }
 
   async ensureDir(path: string): Promise<void> {
+    await this.ready;
     const clean = path.replace(/^\/+|\/+$/g, '');
-    /*
-     * 本地索引已经知道这层目录在（列过根目录就会带上 .trash），就别再 MKCOL 一遍。
-     * 软删每一篇笔记、删每一个文件夹都会 ensureDir('.trash') —— 白花的那一次
-     * 是要排队的（闸门一节 3.2 秒），删除因此稳定慢一拍。
-     * 不知道在不在就照旧发请求：MKCOL 对已存在的目录返回 405，当成功处理。
-     */
-    if (clean && this.folders.has(clean)) return;
-    await this.inner.ensureDir(path);
-    if (clean) {
-      let acc = '';
-      for (const seg of clean.split('/').filter(Boolean)) {
-        acc = acc ? `${acc}/${seg}` : seg;
-        this.folders.add(acc);
-      }
-      this.scheduleSave();
+    if (!clean || this.folders.has(clean)) return;
+    let acc = '';
+    for (const seg of clean.split('/').filter(Boolean)) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!this.folders.has(acc)) this.folders.add(acc);
     }
+    // 只记最深那层：执行时 inner.ensureDir 会逐级 MKCOL（已存在的 405 当成功）
+    this.enqueueOp({ kind: 'mkdir', path: clean });
+    this.scheduleSave();
+    this.notify();
+  }
+
+  /* ------------------------------ 出站队列执行 / 正文补推 ------------------------------ */
+
+  /** 把一篇 dirty 笔记推到云端。冲突时保留 dirty，交给 sync store 去生成冲突副本 */
+  async pushWrite(
+    path: string,
+  ): Promise<{ status: 'pushed' | 'conflict' | 'skipped'; remoteMtime?: number }> {
+    const row = this.meta.notes[path];
+    if (!row || !row.dirty) return { status: 'skipped' };
+    const baseEtag = row.baseEtag ?? '';
+    const baseMtime = row.baseMtime ?? 0;
+    let remote: { etag: string; mtime: number } | null = null;
+    try {
+      const stat = await this.inner.stat(path);
+      this.markOnline();
+      remote = { etag: stat.etag ?? '', mtime: stat.mtime };
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not_found') remote = null;
+      else throw error;
+    }
+    if (remote !== null) {
+      const changed =
+        baseEtag && remote.etag
+          ? remote.etag !== baseEtag
+          // 没有 etag 可用时退回 mtime；服务端只到秒，留 1 秒容差，
+          // 免得把自己上一次推送后的同一秒当成「别人改过」
+          : remote.mtime > baseMtime + 1000;
+      if (changed) return { status: 'conflict', remoteMtime: remote.mtime };
+    }
+    const body = await this.readCache(path);
+    if (body === null) return { status: 'skipped' };
+    const versionAtRead = row.mtime;
+    const result = await this.inner.write(path, body);
+    /*
+     * 推上去的就是现在这份内容：记下「云端版本」的指纹与大致时间（PUT 完成时刻），
+     * 下次本地改动拿它当冲突基线 —— 推送排队可能隔了好几秒才上云，不能拿本地写入时刻去比。
+     */
+    row.etag = result.etag || '';
+    row.remoteMtime = Date.now();
+    if (row.mtime === versionAtRead) {
+      row.dirty = false;
+      row.baseEtag = undefined;
+      row.baseMtime = undefined;
+    } else {
+      // 推送期间用户又改了：这次 PUT 只把旧一版变成新的云端基线，新改动继续留在 dirty 里等下一轮
+      row.baseEtag = row.etag;
+      row.baseMtime = row.remoteMtime;
+    }
+    // 同上：内容还是用户改的那一份，mtime 不动（列表顺序 / 摘要缓存键保持稳定）
+    this.markOnline();
+    this.scheduleSave();
+    this.notify();
+    return { status: 'pushed' };
+  }
+
+  /** 按入队顺序补发结构变更。离线 / 限流时停在原地，下轮接着来 */
+  async drainOutbox(): Promise<boolean> {
+    if (this.outboxDraining) return this.outboxDraining;
+    this.outboxDraining = (async () => {
+      let worked = false;
+      while (this.outbox.length) {
+        const op = this.outbox[0];
+        try {
+          await this.execOutboxOp(op);
+        } catch (error) {
+          if (isOffline(error)) {
+            this.markOffline();
+            break;
+          }
+          if (inBackoff() || (error instanceof StorageError && (error.status === 503 || error.status === 429))) {
+            break;
+          }
+          // 其它错误（权限 / 路径已不存在等）不堵住后面的操作：跳过这一条
+          console.warn('[donote] 出站操作失败，已跳过', op.kind, op, error);
+        }
+        this.outbox.shift();
+        await this.persistOutbox();
+        worked = true;
+        this.scheduleSave();
+        this.notify();
+      }
+      return worked;
+    })().finally(() => {
+      this.outboxDraining = null;
+    });
+    return this.outboxDraining;
+  }
+
+  private async execOutboxOp(op: OutboxOp): Promise<void> {
+    if (op.kind === 'mkdir') {
+      await this.inner.ensureDir(op.path);
+      this.markOnline();
+      return;
+    }
+    if (op.kind === 'delete') {
+      await this.inner.delete(op.path);
+      this.markOnline();
+      return;
+    }
+    if (op.kind === 'put') {
+      // 附件补传：字节在本地缓存里；缓存已经没有了（被删 / 被清）就没东西可传
+      const bytes = await this.store.readBytes(binaryFile(op.path));
+      if (bytes === null) return;
+      await this.inner.ensureDir(parentOf(op.path));
+      await this.inner.write(op.path, bytes);
+      this.markOnline();
+      return;
+    }
+    try {
+      await this.inner.move(op.from, op.to);
+      this.markOnline();
+    } catch (error) {
+      if (!(error instanceof StorageError)) throw error;
+      // 源在云端还不存在（本地新建后马上改名，正文由随后的 write 落到新路径）
+      if (error.code === 'not_found' || error.status === 404) return;
+      // 目标已存在：逐项合并，不覆盖对方同名文件
+      if (error.code === 'conflict') {
+        await this.mergeMove(op.from, op.to);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private async mergeMove(from: string, to: string): Promise<void> {
+    const target = await this.inner.list(to);
+    const taken = new Set(target.map((entry) => entry.name));
+    const source = await this.inner.list(from);
+    for (const entry of source) {
+      let name = entry.name;
+      const dot = name.lastIndexOf('.');
+      const base = dot > 0 ? name.slice(0, dot) : name;
+      const ext = dot > 0 ? name.slice(dot) : '';
+      let n = 2;
+      while (taken.has(name)) {
+        name = `${base} ${n}${ext}`;
+        n += 1;
+      }
+      taken.add(name);
+      await this.inner.move(entry.path, `${to}/${name}`);
+    }
+    await this.inner.delete(from);
+    this.markOnline();
   }
 
   async batch(operations: BatchOperation[]): Promise<BatchResult[]> {

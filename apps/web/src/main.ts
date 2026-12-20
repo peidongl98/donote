@@ -4,6 +4,7 @@ import App from './App.vue';
 import { router } from './router';
 import { useWebdavStore } from './stores/webdav';
 import { useThemeStore } from './stores/theme';
+import { useMobilePrefsStore } from './stores/mobile-prefs';
 import { installTauriBridge } from './storage/tauri';
 import { installHarmonyBridge } from './storage/harmony';
 import { markTouchDevice } from './storage/transport';
@@ -34,6 +35,9 @@ installExternalLinks();
 
 // 主题在挂载前先应用，避免与首屏内联脚本产生二次跳变
 useThemeStore().init();
+
+// 移动端偏好（惯用手 / 触感）：挂载前套上 <html> 状态，并登记鸿蒙壳的左右手回调
+if (__MOBILE__) useMobilePrefsStore().init();
 
 // 先从本机凭据恢复连接态，再放行路由，避免已连接用户闪一下连接页
 const webdav = useWebdavStore();

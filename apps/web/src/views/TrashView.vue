@@ -10,6 +10,7 @@
  */
 import { onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { createLatest } from '@/utils/latest';
 import type { TrashChild, TrashEntry } from '@/storage/notes';
 import {
   DavError,
@@ -55,15 +56,21 @@ const assetsTarget = ref<{ node: TrashEntry | TrashChild; entry: TrashEntry } | 
  * 那种情况**不能**再把 `loading` 打回 true —— 整页退回三条白杠，用户会以为点坏了；
  * 更糟的是后台对账会反复通知，白杠就一直不散。`loading` 只表示「首屏还没出来」。
  */
+const loadLatest = createLatest();
 async function load(options: { quiet?: boolean } = {}): Promise<void> {
+  const token = loadLatest.begin();
   if (!options.quiet) loading.value = true;
   try {
-    entries.value = await listTrashEntries();
+    const list = await listTrashEntries();
+    if (!loadLatest.isLatest(token)) return;
+    entries.value = list;
   } catch (err) {
     // 同上：撞限流时得让用户知道是「服务器让等一会」，不是「回收站坏了」
-    ui.toast(err instanceof DavError ? err.message : '回收站加载失败', 3600);
+    if (loadLatest.isLatest(token)) {
+      ui.toast(err instanceof DavError ? err.message : '回收站加载失败', 3600);
+    }
   } finally {
-    loading.value = false;
+    if (loadLatest.isLatest(token)) loading.value = false;
   }
 }
 

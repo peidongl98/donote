@@ -34,8 +34,9 @@ import {
   rewriteAssetRefs,
   uniqueName,
 } from '@/services/attachments';
-import { excerptOf, parseNote, serializeNote, type NoteMeta } from './frontmatter';
+import { excerptOf, newNoteId, parseNote, serializeNote, type NoteMeta } from './frontmatter';
 import { isRemoving } from './pending-removal';
+import { sanitizeTitle as sanitize } from '@/utils/note-title';
 
 /** 视图层一直用的是这个名字，这里保持导出，避免无谓的改动面 */
 export { StorageError as DavError };
@@ -108,26 +109,15 @@ function titleOf(rel: string): string {
 async function hasIndexFile(dirRel: string): Promise<boolean> {
   if (!dirRel) return false;
   try {
-    const entries = await getStorage().list(dirRel, { fresh: true });
+    // 本地索引优先：建笔记/改名的查重不能为了看一眼目录内容去排云端请求
+    const entries = await listDir(dirRel);
     return entries.some((entry) => !entry.isDirectory && entry.name.toLowerCase() === 'index.md');
   } catch {
     return false;
   }
 }
 
-/** 文件名里不能出现的字符换掉；给用户看的标题不受影响 */
-function sanitize(name: string): string {
-  const cleaned = name
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f]/g, ' ')
-    .replace(/[/\\:*?"<>|]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+/, '')
-    .slice(0, 60)
-    .trim();
-  return cleaned || '未命名';
-}
+/** 文件名里不能出现的字符换掉；规则统一放在 utils/note-title.ts（编辑器查表也要用） */
 
 /** 冲突副本标题里的时间戳，本地时区到分钟。不用冒号：Windows 文件名不允许 */
 function conflictStamp(now = Date.now()): string {
@@ -155,6 +145,16 @@ async function listDir(rel: string, fresh = false): Promise<DirEntry[]> {
  * `verify` 默认关：这一路的副本是拿来**补显示**的（列表摘要、回收站标题、原路径），
  * 不需要最新。打开正文那一路（`get`）要传 true，否则可能读到旧内容。
  */
+/**
+ * 目标路径是否已被占用（恢复前的前置校验）。
+ * 带缓存的存储用本地索引即时判断；本地模式（真实文件系统）仍走 stat。
+ */
+async function targetTaken(path: string): Promise<boolean> {
+  const storage = getStorage();
+  if (storage.localExists) return storage.localExists(path);
+  return pathExists(path);
+}
+
 async function readOrNull(
   rel: string,
   preferCache = false,
@@ -243,6 +243,12 @@ async function walkTree(): Promise<Tree> {
 let treeCache: { at: number; data: Tree } | null = null;
 /** 正在跑的那次遍历。同时要列表和文件夹时共用它，不重复走一遍目录树 */
 let treePending: Promise<Tree> | null = null;
+/**
+ * 作废代数：每次 invalidateTree +1。
+ * 在途的旧遍历发现自己已经不是当代的，就不许把结果写回 treeCache——
+ * 否则「删除后重载」会拿到删除前那次遍历的旧快照，条目在界面上复活。
+ */
+let treeGen = 0;
 
 /**
  * 归一化后的正文，rel → 当时的 mtime 与文本。搜索用，放在这里是因为 invalidateTree 要清它。
@@ -254,7 +260,10 @@ const bodyTexts = new Map<string, { m: number; plain: string; lower: string }>()
 
 /** 缓存层在后台校验出差异时，由 stores/sync 调这个把遍历结果作废 */
 export function invalidateTree(): void {
+  treeGen += 1;
   treeCache = null;
+  // 在途的那次遍历已经作废：后来者要重新走一遍，不能挂在旧结果上
+  treePending = null;
   // 写过东西了，搜索用的正文缓存跟着作废
   bodyTexts.clear();
 }
@@ -262,14 +271,16 @@ export function invalidateTree(): void {
 async function tree(force = false): Promise<Tree> {
   if (!force && treeCache && Date.now() - treeCache.at < 3000) return treeCache.data;
   if (!treePending) {
-    treePending = walkTree()
+    const gen = treeGen;
+    const pending = walkTree()
       .then((data) => {
-        treeCache = { at: Date.now(), data };
+        if (gen === treeGen) treeCache = { at: Date.now(), data };
         return data;
       })
       .finally(() => {
-        treePending = null;
+        if (treePending === pending) treePending = null;
       });
+    treePending = pending;
   }
   return treePending;
 }
@@ -402,10 +413,16 @@ export function wikilinksIn(body: string): string[] {
  * 不用带正则元字符的字符串拼接去 replace，名字里有 `.` `(` 也不会误伤。
  * 换出来的统一是**没转义**的 `[[名字]]`，对用户最直观。
  */
+/** 正文里写的名字是否指向标题 `title`：精确匹配，或旧链接按文件名规则归一后匹配 */
+function sameTitle(raw: string, title: string): boolean {
+  const name = raw.trim();
+  return name === title || sanitize(name) === title;
+}
+
 function replaceWikilink(body: string, from: string, to: string): string | null {
   let hit = false;
   const out = body.replace(WIKILINK_RE, (whole, name: string) => {
-    if (name.trim() !== from) return whole;
+    if (!sameTitle(name, from)) return whole;
     hit = true;
     return `[[${to}]]`;
   });
@@ -427,18 +444,21 @@ function replaceWikilink(body: string, from: string, to: string): string | null 
  */
 async function propagateRename(from: string, to: string): Promise<number> {
   if (!from || from === to) return 0;
-  const rows = entryTitles(await tree()).filter((row) => cache()[row.rel]?.l?.includes(from));
+  const rows = entryTitles(await tree()).filter((row) =>
+    cache()[row.rel]?.l?.some((name) => sameTitle(name, from)),
+  );
   let done = 0;
 
   for (const row of rows) {
     try {
-      const raw = await readOrNull(row.rel);
+      const raw = await readOrNull(row.rel, true);
       if (raw === null) continue;
       const parsed = parseNote(raw, row.title, Date.now());
       const body = replaceWikilink(parsed.body, from, to);
       if (body === null) continue;
       const meta: NoteMeta = {
-        title: parsed.title,
+        id: parsed.id ?? newNoteId(),
+        title: titleOf(row.rel),
         created: parsed.created,
         updated: parsed.updated,
         tags: parsed.tags,
@@ -504,6 +524,7 @@ function noteOf(rel: string, meta: NoteMeta, body: string): NoteDTO {
   const folder = parentOf(rel);
   return {
     id: encodeId(rel),
+    note_id: meta.id,
     folder_id: folder ? encodeId(folder) : null,
     title: meta.title,
     content: body,
@@ -529,7 +550,7 @@ async function uniqueRel(
   exclude?: string,
   avoidMdFile = false,
 ): Promise<string> {
-  const entries = await listDir(dir, true);
+  const entries = await listDir(dir);
   const taken = new Set(
     entries.filter((entry) => entry.path !== exclude).map((entry) => entry.name),
   );
@@ -575,19 +596,16 @@ function trashAssetsPath(trashRel: string): string {
  * 目标已存在就不覆盖：把源目录里的文件逐个挪过去，重名加后缀，最后删掉空壳。
  */
 async function moveAssets(fromDir: string, toDir: string): Promise<void> {
-  if (!(await pathExists(fromDir))) return;
   /*
-   * 先直接 MOVE 整棵。绝大多数场景目标都不存在（软删时 toDir 的前缀就是这一次的
-   * 时间戳 + 随机后缀；恢复时目标位置刚被清空），而原来为了判断这件事要先 stat 一次
-   * —— 软删每一篇笔记都白花一个排队位。
-   *
-   * 只有真撞上（目标已有同名附件目录，MOVE 回 412）才走下面逐项合并那条路：
-   * 让服务端去判，比先问一遍更准，也只在例外时付代价。
+   * 直接让存储层搬（带缓存层时是本地先改、云端走 outbox 补发，不判存在性不发请求）。
+   * 源目录不存在（这篇本来就没有附件）时忽略 —— 缓存层在云端补发时跳过 404，
+   * 本地模式由 local.rs 的 local_move 回「不在了」，经 local.ts 的 mapError 同样归为 not_found。
    */
   try {
     await getStorage().move(fromDir, toDir);
     return;
   } catch (error) {
+    if (error instanceof StorageError && (error.code === 'not_found' || error.status === 404)) return;
     if (!(error instanceof StorageError) || error.code !== 'conflict') throw error;
   }
 
@@ -684,7 +702,8 @@ async function searchRows(rows: NoteSummaryDTO[], keyword: string): Promise<Note
     const inTitle = row.title.toLowerCase().includes(keyword);
     const inBody = text ? text.lower.includes(keyword) : false;
     const inExcerpt = row.excerpt.toLowerCase().includes(keyword);
-    if (!inTitle && !inBody && !inExcerpt) continue;
+    const inTags = row.tags.some((tag) => tag.toLowerCase().includes(keyword));
+    if (!inTitle && !inBody && !inExcerpt && !inTags) continue;
     out.push(
       inBody && text ? { ...row, excerpt: snippetAt(text.plain, text.lower, keyword) || row.excerpt } : row,
     );
@@ -806,7 +825,9 @@ export const notesApi = {
     const title = input.title?.trim() || '未命名';
     const rel = await uniqueRel(dir, sanitize(title), '.md');
     const now = Date.now();
-    const meta: NoteMeta = { title, created: now, updated: now, tags: [] };
+    // 标题以**落盘名字**为准：查重会补「 2」、非法字符会被替换，
+    // 若 frontmatter 还写原名，列表、标题索引、打开的笔记会各说各话
+    const meta: NoteMeta = { id: newNoteId(), title: titleOf(rel), created: now, updated: now, tags: [] };
     const body = input.content ?? '';
 
     await getStorage().write(rel, serializeNote(meta, body));
@@ -826,20 +847,22 @@ export const notesApi = {
    */
   async forkConflictCopy(rel: string, raw: string): Promise<{ rel: string; title: string }> {
     const parsed = parseNote(raw, stemOf(rel), Date.now());
-    const base = (parsed.title || stemOf(rel)).trim().slice(0, 36);
+    const base = (titleOf(rel) || parsed.title || stemOf(rel)).trim().slice(0, 36);
     // 时间戳只到分钟，且不用冒号：冒号在 Windows 上是非法文件名字符，sanitize 会换成 -
     const title = `${base}（冲突副本 ${conflictStamp()}）`;
     const next = await uniqueRel(parentOf(rel), sanitize(title), '.md');
 
     const meta: NoteMeta = {
-      title,
+      // 副本是一篇独立笔记，给新的 id；沿用原 id 等于两篇笔记共用一个身份
+      id: newNoteId(),
+      title: titleOf(next),
       created: parsed.created || Date.now(),
       updated: Date.now(),
       tags: parsed.tags ?? [],
     };
     await getStorage().write(next, serializeNote(meta, parsed.body));
     invalidateTree();
-    return { rel: next, title };
+    return { rel: next, title: meta.title };
   },
 
   /**
@@ -858,7 +881,7 @@ export const notesApi = {
 
     const now = Date.now();
     // 标题以**落盘的目录名**为准（查重可能补过后缀）
-    const meta: NoteMeta = { title: lastSegment(dir), created: now, updated: now, tags: [] };
+    const meta: NoteMeta = { id: newNoteId(), title: lastSegment(dir), created: now, updated: now, tags: [] };
     const body = input.content ?? '';
     const rel = `${dir}/index.md`;
     await getStorage().write(rel, serializeNote(meta, body));
@@ -946,7 +969,7 @@ export const notesApi = {
     for (const row of entryTitles(await tree())) {
       if (row.title === title) continue;
       const link = cache()[row.rel]?.l;
-      if (link?.includes(title)) out.push({ id: encodeId(row.rel), title: row.title });
+      if (link?.some((name) => sameTitle(name, title))) out.push({ id: encodeId(row.rel), title: row.title });
     }
     return out.sort((a, b) => a.title.localeCompare(b.title, 'zh'));
   },
@@ -956,10 +979,37 @@ export const notesApi = {
     // 打开笔记：有本地副本就先给副本，秒开；后台再对一次指纹（verify 这个必须开）
     const raw = await readOrNull(rel, true, true);
     if (raw === null) throw new StorageError('not_found', '笔记不存在', 404);
-    // 页面（…/index.md）的标题是它所在的目录名
-    const parsed = parseNote(raw, titleOf(rel), Date.now());
+    const inTrash = rel.startsWith(`${TRASH_DIR}/`);
+    /*
+     * 标题 = 落盘名字（页面的名字是它所在的目录名）：与列表 / 标题索引 / `[[…]]` 同一口径。
+     * 回收站里的文件名为「时间戳-随机-原标题.md」，原标题只存在 frontmatter 里，单独取回。
+     */
+    const parsed = parseNote(raw, inTrash ? baseName(rel) : titleOf(rel), Date.now());
+    const title = inTrash ? parsed.title : titleOf(rel);
+    const noteId = parsed.id ?? newNoteId();
+    /*
+     * 旧笔记没有隐藏 id：打开时补一个写回去（只补一次，保留原有 created / updated）。
+     * 写不回去（断网 / 只读）也不影响这次阅读，下次打开再补。
+     */
+    if (!parsed.id && !inTrash) {
+      try {
+        const stamped: NoteMeta = {
+          id: noteId,
+          title,
+          created: parsed.created,
+          updated: parsed.updated,
+          tags: parsed.tags,
+          deleted_from: parsed.deleted_from,
+          deleted_at: parsed.deleted_at,
+        };
+        await getStorage().write(rel, serializeNote(stamped, parsed.body));
+      } catch {
+        // 补 id 失败不影响读
+      }
+    }
     const meta: NoteMeta = {
-      title: parsed.title,
+      id: noteId,
+      title,
       created: parsed.created,
       updated: parsed.updated,
       tags: parsed.tags,
@@ -993,7 +1043,7 @@ export const notesApi = {
     patch: { title?: string; content?: string; folder_id?: string | null; tags?: string[] },
   ) {
     const rel = decodeId(id);
-    const raw = await readOrNull(rel);
+    const raw = await readOrNull(rel, true);
     if (raw === null) throw new StorageError('not_found', '笔记不存在', 404);
 
     // 页面（…/index.md）在文件系统里是**一个目录**：改标题 = 重命名目录、换目录 = 移动目录。
@@ -1001,8 +1051,9 @@ export const notesApi = {
     const pageDir = pageDirOf(rel);
     const folderNow = pageDir === null ? parentOf(rel) : parentOf(pageDir);
     const parsed = parseNote(raw, titleOf(rel), Date.now());
+    const oldTitle = titleOf(rel);
 
-    const title = patch.title !== undefined ? patch.title.trim() || '无标题笔记' : parsed.title;
+    const title = patch.title !== undefined ? patch.title.trim() || '无标题笔记' : oldTitle;
     let body = patch.content !== undefined ? patch.content : parsed.body;
     const folderNext =
       patch.folder_id !== undefined ? (patch.folder_id ? decodeId(patch.folder_id) : '') : folderNow;
@@ -1038,21 +1089,38 @@ export const notesApi = {
       }
     }
 
+    /*
+     * 标题以**落盘名字**为准：查重会补「 N」后缀、非法字符会被替换。
+     * frontmatter 若继续写用户输入的原名，下一次按标题索引就找不到这篇（`[[原名]]` 变红）。
+     */
+    const finalTitle = titleOf(target);
     const meta: NoteMeta = {
-      title,
+      id: parsed.id ?? newNoteId(),
+      title: finalTitle,
       created: parsed.created,
       updated: Date.now(),
       tags: patch.tags ?? parsed.tags,
     };
-    await getStorage().write(target, serializeNote(meta, body));
+    const written = await getStorage().write(target, serializeNote(meta, body));
 
+    /*
+     * 摘要 / 标签 / 出链顺手按新路径记好 —— 正文就在手上。
+     * 只删不写的话，改名或搬家后列表那一行会空着摘要，直到下一轮后台补齐才回来。
+     */
     const later = cache();
     delete later[rel];
+    later[target] = {
+      m: written.mtime ?? Date.now(),
+      e: excerptOf(body),
+      t: meta.tags,
+      l: wikilinksIn(body),
+    };
     persistCache();
 
     // 改名：把别的笔记里指向旧名字的 `[[…]]` 一起改成新名字。
     // 放在**改名已经落盘之后**，所以这里失败也不会让笔记处于半改状态。
-    if (title !== parsed.title) await propagateRename(parsed.title, title);
+    // 不阻塞当前操作：引用改写在后台逐篇补，用户看到的列表/标题已经更新了
+    if (finalTitle !== oldTitle) void propagateRename(oldTitle, finalTitle);
 
     return { note: noteOf(target, meta, body) };
   },
@@ -1077,25 +1145,58 @@ export const notesApi = {
       return { hard: false };
     }
 
-    const raw = await readOrNull(rel);
+    const raw = await readOrNull(rel, true);
     if (raw === null) return { hard: false };
 
     await getStorage().ensureDir(TRASH_DIR);
     const parsed = parseNote(raw, baseName(rel), Date.now());
     const now = Date.now();
+    const oldTitle = titleOf(rel);
     const name = `${now}-${Math.random().toString(36).slice(2, 6)}-${baseName(rel)}.md`;
+    const trashRel = `${TRASH_DIR}/${name}`;
     const meta: NoteMeta = {
-      title: parsed.title,
+      id: parsed.id ?? newNoteId(),
+      title: oldTitle,
       created: parsed.created,
       updated: now,
       tags: parsed.tags,
       deleted_from: rel,
       deleted_at: now,
     };
-    await getStorage().write(`${TRASH_DIR}/${name}`, serializeNote(meta, parsed.body));
-    await getStorage().delete(rel);
-    // 附件目录跟着进回收站，结构保持，恢复时再一起回来
-    await moveAssets(getAssetsDirPath(rel), trashAssetsPath(`${TRASH_DIR}/${name}`));
+    await getStorage().write(trashRel, serializeNote(meta, parsed.body));
+
+    /*
+     * 顺序：回收站副本 → 附件搬家 → 删原文。
+     * 原文留到最后删：前面任何一步失败，原文都还在，界面报「删除失败，条目已恢复」
+     * 与磁盘状态一致；反过来（先删原文再搬附件）一旦搬附件抛错，就成了
+     * 「原文没了却报了失败」的半截状态。
+     */
+    const fromAssets = getAssetsDirPath(rel);
+    const toAssets = trashAssetsPath(trashRel);
+    try {
+      // 附件目录跟着进回收站，结构保持，恢复时再一起回来
+      await moveAssets(fromAssets, toAssets);
+    } catch (error) {
+      // 附件没搬成：把刚写的回收站副本清掉（best-effort），原文原封不动留在原处
+      try {
+        await getStorage().delete(trashRel);
+      } catch {
+        /* 清理失败不掩盖原始错误 */
+      }
+      throw error;
+    }
+    try {
+      await getStorage().delete(rel);
+    } catch (error) {
+      // 原文没删掉：把附件与回收站副本尽量撤回，回到删除前的状态
+      try {
+        await moveAssets(toAssets, fromAssets);
+        await getStorage().delete(trashRel);
+      } catch {
+        /* 回滚失败不掩盖原始错误 */
+      }
+      throw error;
+    }
     invalidateTree();
     return { hard: false };
   },
@@ -1169,20 +1270,50 @@ export const foldersApi = {
   async rename(id: string, name: string) {
     const rel = decodeId(id);
     const parent = parentOf(rel);
+    const oldName = lastSegment(rel);
     // 必须把自己排除掉，否则「改成同名」会被当成重名冲突，多出一个「名字 2」
     const target = await uniqueRel(parent, sanitize(name), '', rel);
     if (target !== rel) await getStorage().move(rel, target);
     invalidateTree();
+    const finalName = lastSegment(target);
+    const isPage = await hasIndexFile(target);
+    /*
+     * 页面（目录里有 index.md）改名：页面就是一篇笔记，标题跟目录名走。
+     * 把 frontmatter 的 title 同步成新目录名，并把别处指向旧页面名的 `[[…]]` 一起改掉 ——
+     * 否则改名后所有 `[[旧页面名]]` 立刻变红。
+     */
+    if (isPage && finalName !== oldName) {
+      try {
+        const pageRel = `${target}/index.md`;
+        const raw = await readOrNull(pageRel, true);
+        if (raw !== null) {
+          const parsed = parseNote(raw, finalName, Date.now());
+          const meta: NoteMeta = {
+            id: parsed.id ?? newNoteId(),
+            title: finalName,
+            created: parsed.created,
+            updated: parsed.updated,
+            tags: parsed.tags,
+            deleted_from: parsed.deleted_from,
+            deleted_at: parsed.deleted_at,
+          };
+          await getStorage().write(pageRel, serializeNote(meta, parsed.body));
+        }
+      } catch {
+        // 页面 frontmatter 没写上也不影响目录已经改好；标题读出来仍按目录名
+      }
+      void propagateRename(oldName, finalName);
+    }
     return {
       folder: {
         id: encodeId(target),
         parent_id: parent ? encodeId(parent) : null,
-        name: sanitize(name),
+        // 真实落盘的末段名（查重可能补过后缀），不能拿 sanitize(name) 糊弄调用方
+        name: finalName,
         created_at: Date.now(),
         updated_at: Date.now(),
         note_count: 0,
-        // 改的是目录名，页面身份跟着目录走
-        page_id: (await hasIndexFile(target)) ? encodeId(`${target}/index.md`) : null,
+        page_id: isPage ? encodeId(`${target}/index.md`) : null,
       } satisfies FolderDTO,
     };
   },
@@ -1235,7 +1366,7 @@ export const foldersApi = {
   async remove(id: string) {
     const rel = decodeId(id);
     const parent = parentOf(rel);
-    const children = (await listDir(rel, true)).filter((entry) => !entry.name.startsWith('.'));
+    const children = (await listDir(rel)).filter((entry) => !entry.name.startsWith('.'));
 
     await mapLimited(children, 3, async (child) => {
       const ext = child.isDirectory ? '' : '.md';
@@ -1275,15 +1406,15 @@ export const foldersApi = {
 
 /** 把 `.trash` 下的一个 .md 恢复回 frontmatter 记的原路径 */
 async function restoreNoteFile(rel: string): Promise<{ note: NoteDTO }> {
-  const raw = await readOrNull(rel);
+  const raw = await readOrNull(rel, true);
   if (raw === null) throw new StorageError('not_found', '笔记不存在', 404);
 
   const parsed = parseNote(raw, baseName(rel), Date.now());
   const target = parsed.deleted_from;
   if (!target) throw new StorageError('other', '这个文件不在回收站里', 400);
 
-  // 前置校验：原路径上不能已经有东西，否则什么都不动
-  if (await pathExists(target)) {
+  // 前置校验：原路径上不能已经有东西，否则什么都不动（本地索引判断，不等网络）
+  if (await targetTaken(target)) {
     throw new StorageError('conflict', '原位置已有同名文件，恢复已放弃', 409);
   }
 
@@ -1291,12 +1422,13 @@ async function restoreNoteFile(rel: string): Promise<{ note: NoteDTO }> {
   if (dir) await getStorage().ensureDir(dir);
 
   const meta: NoteMeta = {
-    title: parsed.title,
+    id: parsed.id ?? newNoteId(),
+    title: titleOf(target),
     created: parsed.created,
     updated: Date.now(),
     tags: parsed.tags,
   };
-  await getStorage().write(target, serializeNote(meta, parsed.body));
+  const written = await getStorage().write(target, serializeNote(meta, parsed.body));
 
   // 附件目录跟着回来；失败就把刚恢复的笔记撤回去，不留半截状态
   try {
@@ -1308,6 +1440,16 @@ async function restoreNoteFile(rel: string): Promise<{ note: NoteDTO }> {
   }
 
   await getStorage().delete(rel);
+  // 摘要 / 标签 / 出链按恢复后的路径记好：恢复出来那一条在列表里不至于摘要空着
+  const later = cache();
+  delete later[rel];
+  later[target] = {
+    m: written.mtime ?? Date.now(),
+    e: excerptOf(parsed.body),
+    t: meta.tags,
+    l: wikilinksIn(parsed.body),
+  };
+  persistCache();
   invalidateTree();
   return { note: noteOf(target, meta, parsed.body) };
 }
@@ -1378,16 +1520,8 @@ function parseStamp(name: string): number | null {
 
 /** 同一秒删两个同名文件夹时不覆盖：补 ` 2`、` 3`… */
 async function uniqueTrashEntry(base: string): Promise<string> {
-  /*
-   * 🔴 这里**必须** fresh，别为了省一次 PROPFIND 改成走本地索引。
-   *
-   * 这份列表是用来「决定叫什么名字」的，而本地索引更新有 60 秒 TTL：同一秒内第二次
-   * 删除看不到上一次刚建出来的条目。后果按类型分两种，都不能接受 ——
-   *   文件夹：`move` 带 Overwrite:F，撞上就是 412，用户看到「删除失败」；
-   *   笔记：回收站那份是 PUT 写进去的，撞上**静默覆盖**掉早先删的那一篇（不可逆）。
-   * 名字里的时间戳只到秒，挡不住这件事。删一次的代价是 3.2 秒排队，丢一条笔记不是。
-   */
-  const taken = new Set((await listDir(TRASH_DIR, true)).map((entry) => entry.name));
+  // 走本地索引：这一刻刚写进 `.trash` 的副本已经在索引里，等云端列目录会白排 3 秒队
+  const taken = new Set((await listDir(TRASH_DIR)).map((entry) => entry.name));
   let candidate = base;
   let n = 2;
   while (taken.has(candidate)) {
@@ -1435,6 +1569,14 @@ async function readTrashChildren(dir: string, prefix = '', depth = 0): Promise<T
  * 列回收站顶层条目（新的在前）。笔记条目的标题 / 时间取自 frontmatter ——
  * 与既有的 `list({trash:true})` 同一口径，两个视图不会各说各话。
  */
+/**
+ * 回收站副本读不到正文时的标题兜底：
+ * 去掉 `.trash/<毫秒时间戳>-<4位随机>-` 前缀，只留原标题（曾出现标题带前缀的观感问题）。
+ */
+function stripTrashStamp(stem: string): string {
+  return stem.replace(/^\d{10,}-[a-z0-9]{4}-/i, '') || stem;
+}
+
 export async function listTrashEntries(): Promise<TrashEntry[]> {
   let entries: DirEntry[];
   try {
@@ -1470,9 +1612,9 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
       entry: entry.name,
       path: entry.path,
       kind: 'note',
-      title: parsed?.title ?? baseName(entry.path),
+      title: parsed?.title ?? stripTrashStamp(baseName(entry.path)),
       deletedAt: parsed?.deleted_at ?? entry.mtime ?? 0,
-      origin: parsed?.deleted_from ?? baseName(entry.path),
+      origin: parsed?.deleted_from ?? stripTrashStamp(baseName(entry.path)),
       children: [],
     };
   });
@@ -1499,7 +1641,7 @@ export async function trashNoteHasAssets(entryPath: string): Promise<boolean> {
 async function restoreFolderEntry(entry: TrashEntry): Promise<void> {
   const target = entry.origin;
   // 与单篇恢复一个口径：原位置被占了就放弃，不自动改名也不落到别处
-  if (await pathExists(target)) {
+  if (await targetTaken(target)) {
     throw new StorageError('conflict', `「${lastSegment(target)}」已存在，恢复已放弃`, 409);
   }
   const parent = parentOf(target);
@@ -1535,9 +1677,9 @@ export async function restoreTrashChild(entry: TrashEntry, child: TrashChild): P
   const from = child.path;
   const wanted = `${entry.origin}/${child.rel}`;
   const parent = parentOf(wanted);
-  const target = parent && (await pathExists(parent)) ? wanted : lastSegment(wanted);
+  const target = parent && (await targetTaken(parent)) ? wanted : lastSegment(wanted);
 
-  if (await pathExists(target)) {
+  if (await targetTaken(target)) {
     throw new StorageError('conflict', `「${lastSegment(target)}」已存在，恢复已放弃`, 409);
   }
   const targetDir = parentOf(target);

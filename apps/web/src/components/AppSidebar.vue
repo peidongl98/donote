@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { createLatest } from '@/utils/latest';
 import { notesApi } from '@/storage/notes';
 import { useSyncStore } from '@/stores/sync';
 import { useWebdavStore } from '@/stores/webdav';
@@ -123,13 +124,16 @@ const webdav = useWebdavStore();
 /** 侧栏底部那句「数据存在哪」：本地模式不该说成网盘 */
 const dataPlaceText = computed(() => (webdav.isLocal ? '数据存在这台电脑上' : '数据存在你自己的网盘'));
 
+const tagsLatest = createLatest();
 async function loadTags(): Promise<void> {
+  const token = tagsLatest.begin();
   if (!layout.open) {
     allTags.value = [];
     return;
   }
   try {
-    allTags.value = await notesApi.tags();
+    const tags = await notesApi.tags();
+    if (tagsLatest.isLatest(token)) allTags.value = tags;
   } catch {
     // 标签拉不到不影响导航
   }

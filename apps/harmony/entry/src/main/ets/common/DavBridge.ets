@@ -4,6 +4,8 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
+import { vibrator } from '@kit.SensorServiceKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 
@@ -63,6 +65,31 @@ export class DavBridge {
     this.insetBottom = bottom;
   }
 
+  /**
+   * 系统栏图标深浅跟应用主题走（与安卓壳 MainActivity.setDarkTheme 同一个接口名）。
+   *
+   * 窗口是全屏的，状态栏里的时间、电量默认是深色字；应用里手动选了深色主题时，
+   * 深色字压在深色背景上几乎看不见。网页 theme.ts 每次切换主题都会调这里。
+   */
+  setDarkTheme(dark: boolean): void {
+    const ctx = this.context;
+    if (!ctx) return;
+    window
+      .getLastWindow(ctx)
+      .then((win: window.Window) => {
+        const props: window.SystemBarProperties = {
+          statusBarContentColor: dark ? '#FFFFFF' : '#000000',
+          navigationBarContentColor: dark ? '#FFFFFF' : '#000000',
+        };
+        win.setWindowSystemBarProperties(props).catch((err: BusinessError) => {
+          console.warn(`[DoNote] 系统栏配色设置失败: ${err.message}`);
+        });
+      })
+      .catch((err: BusinessError) => {
+        console.warn(`[DoNote] 系统栏配色读取窗口失败: ${err.message}`);
+      });
+  }
+
   /** 网页每次换页都会调一次（javaScriptProxy 是同步的） */
   setRootPage(root: boolean): void {
     this.atRootPage = root;
@@ -98,6 +125,26 @@ export class DavBridge {
    */
   deviceType(): string {
     return deviceInfo.deviceType;
+  }
+
+  /**
+   * 轻触反馈：短振一下（网页触感反馈开关关闭时不会调到这里）。
+   *
+   * 时长夹在 1–50ms：网页只传 6–10ms 的轻震，夹取只防异常值把马达拖长。
+   * 失败静默 —— 振动只是辅助，振不了不该影响手头操作。
+   */
+  vibrate(ms: number): void {
+    const duration = Math.max(1, Math.min(50, Math.round(ms)));
+    const effect: vibrator.VibrateTime = { type: 'time', duration: duration };
+    const attribute: vibrator.VibrateAttribute = { id: 0, usage: 'touch' };
+    try {
+      vibrator.startVibration(effect, attribute).catch((err: BusinessError) => {
+        console.warn(`[DoNote] 振动失败: ${err.message}`);
+      });
+    } catch (err) {
+      const e = err as BusinessError;
+      console.warn(`[DoNote] 振动失败: ${e.message}`);
+    }
   }
 
   /**

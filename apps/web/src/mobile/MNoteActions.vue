@@ -10,8 +10,6 @@ import { computed, ref, watch } from 'vue';
 import type { NoteSummaryDTO } from '@donote/shared';
 import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
-import { buildExportHtml } from '@/services/export-html';
-import { deliverFile, type DeliverResult } from '@/services/export-save';
 import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
@@ -20,11 +18,11 @@ const props = withDefaults(defineProps<{ note: NoteSummaryDTO | null; allowSelec
   allowSelect: true,
 });
 
-const emit = defineEmits<{ close: []; done: []; select: [id: string] }>();
+const emit = defineEmits<{ close: []; done: []; select: [id: string]; share: [note: NoteSummaryDTO] }>();
 
 const ui = useUiStore();
 
-type Mode = '' | 'menu' | 'rename' | 'move' | 'export' | 'remove';
+type Mode = '' | 'menu' | 'rename' | 'move' | 'remove';
 const mode = ref<Mode>('');
 const busy = ref(false);
 const moveItems = ref<SheetItem[]>([]);
@@ -44,27 +42,21 @@ const menuItems = computed<SheetItem[]>(() => {
   const items: SheetItem[] = [
     { key: 'rename', label: '重命名' },
     { key: 'move', label: '移动到文件夹' },
-    { key: 'export', label: '导出为文件' },
+    { key: 'share', label: '分享与导出' },
   ];
   if (props.allowSelect) items.push({ key: 'select', label: '多选' });
   items.push({ key: 'remove', label: '删除', danger: true });
   return items;
 });
 
-const exportItems: SheetItem[] = [
-  { key: 'html', label: '网页（.html）' },
-  { key: 'docx', label: 'Word（.docx）' },
-];
-
 const removeItems: SheetItem[] = [{ key: 'confirm', label: '移入回收站', danger: true }];
 
 const sheetOpen = computed(
-  () => props.note !== null && ['menu', 'export', 'move', 'remove'].includes(mode.value),
+  () => props.note !== null && ['menu', 'move', 'remove'].includes(mode.value),
 );
 const renameOpen = computed(() => props.note !== null && mode.value === 'rename');
 
 const sheetTitle = computed(() => {
-  if (mode.value === 'export') return '导出为';
   if (mode.value === 'move') return '移动到';
   if (mode.value === 'remove') return '删除这篇笔记？';
   return props.note?.title || '这篇笔记';
@@ -72,7 +64,6 @@ const sheetTitle = computed(() => {
 
 const sheetItems = computed<SheetItem[]>(() => {
   if (mode.value === 'menu') return menuItems.value;
-  if (mode.value === 'export') return exportItems;
   if (mode.value === 'move') return moveItems.value;
   if (mode.value === 'remove') return removeItems;
   return [];
@@ -84,8 +75,12 @@ function onPick(key: string): void {
       mode.value = 'rename';
     } else if (key === 'move') {
       void openMove();
-    } else if (key === 'export') {
-      mode.value = 'export';
+    } else if (key === 'share') {
+      // 分享面板由页面统一持有（返回键 / 侧滑要先关它），这里只把目标交出去
+      const note = props.note;
+      mode.value = '';
+      emit('close');
+      if (note) emit('share', note);
     } else if (key === 'select') {
       const id = props.note?.id;
       emit('close');
@@ -93,10 +88,6 @@ function onPick(key: string): void {
     } else if (key === 'remove') {
       mode.value = 'remove';
     }
-    return;
-  }
-  if (mode.value === 'export') {
-    void doExport(key as 'html' | 'docx');
     return;
   }
   if (mode.value === 'move') {
@@ -168,48 +159,6 @@ function doRemove(): void {
   finish('已移入回收站');
 }
 
-function safeName(title: string): string {
-  return (title || '无标题笔记').replace(/[/\\:*?"<>|]/g, '-').slice(0, 60);
-}
-
-async function doExport(kind: 'html' | 'docx'): Promise<void> {
-  const note = props.note;
-  if (!note || busy.value) return;
-  busy.value = true;
-  mode.value = '';
-  emit('close');
-  try {
-    const full = await notesApi.get(note.id);
-    const payload = {
-      path: decodeId(note.id),
-      title: full.note.title || '无标题笔记',
-      content: full.note.content,
-    };
-    let result: DeliverResult;
-    if (kind === 'html') {
-      const out = await buildExportHtml(payload);
-      const blob = new Blob([out.html], { type: 'text/html' });
-      result = await deliverFile(`${safeName(payload.title)}.html`, blob, 'text/html');
-    } else {
-      const { buildDocxFile } = await import('@/services/export-docx');
-      const file = await buildDocxFile(payload);
-      result = await deliverFile(
-        `${safeName(payload.title)}.docx`,
-        file.blob,
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      );
-    }
-    if (result === 'canceled') {
-      ui.toast('已取消', 2000);
-    } else {
-      ui.toast(result === 'shared' ? '已交给系统分享' : '已保存', 2400);
-    }
-  } catch (err) {
-    ui.toast(err instanceof Error ? `导出失败：${err.message}` : '导出失败', 3600);
-  } finally {
-    busy.value = false;
-  }
-}
 </script>
 
 <template>

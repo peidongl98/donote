@@ -16,6 +16,8 @@ import {
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { runOptimistic } from '@/services/optimistic';
+import { readTrashAuto, runTrashAutoClean } from '@/services/trash-auto';
+import { createLatest } from '@/utils/latest';
 import MSwipeRow, { type SwipeAction } from './MSwipeRow.vue';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
@@ -41,14 +43,18 @@ const items: SheetItem[] = [
 
 const hardItems: SheetItem[] = [{ key: 'hard', label: '确认彻底删除', danger: true }];
 
+const loadLatest = createLatest();
 async function load(quiet = false): Promise<void> {
+  const token = loadLatest.begin();
   if (!quiet) loading.value = true;
   try {
-    rows.value = await listTrashEntries();
+    const list = await listTrashEntries();
+    if (!loadLatest.isLatest(token)) return;
+    rows.value = list;
   } catch {
-    ui.toast('回收站读取失败');
+    if (loadLatest.isLatest(token)) ui.toast('回收站读取失败');
   } finally {
-    loading.value = false;
+    if (loadLatest.isLatest(token)) loading.value = false;
   }
 }
 
@@ -103,7 +109,28 @@ watch(
   () => void load(true),
 );
 
-onMounted(() => void load());
+/**
+ * 自动清理（与桌面回收站页同一套设置）：
+ * 列完回收站再按保留天数清过期条目；静默，只有真清掉了才提示一句。
+ */
+async function cleanExpired(): Promise<void> {
+  const setting = readTrashAuto();
+  if (!setting.enabled) return;
+  const removed = await runTrashAutoClean(rows.value);
+  if (!removed) return;
+  ui.toast(`已按保留 ${setting.days} 天自动清理 ${removed} 条`, 3200);
+  try {
+    rows.value = await listTrashEntries();
+  } catch {
+    /* 清完重列失败不影响删除已经生效，下次对账会再取 */
+  }
+}
+
+onMounted(() => {
+  void load().then(() => {
+    if (rows.value.length) void cleanExpired();
+  });
+});
 onUnmounted(() => clearBackHandler(onSystemBack));
 
 function metaOf(entry: TrashEntry): string {
@@ -138,20 +165,21 @@ function metaOf(entry: TrashEntry): string {
         <strong>回收站是空的</strong>
         删掉的笔记和文件夹会先放到这里。
       </div>
-      <MSwipeRow
-        v-for="entry in rows"
-        v-else
-        :key="entry.entry"
-        :id="'trash:' + entry.entry"
-        :actions="swipeActions"
-        :full-swipe="false"
-        @action="(key) => onSwipe(entry, key)"
-      >
-        <button type="button" class="m-row" @click="openSheet(entry, false)">
-          <span class="m-row-title">{{ entry.title || '无标题' }}</span>
-          <span class="m-row-meta">{{ metaOf(entry) }}</span>
-        </button>
-      </MSwipeRow>
+      <div v-else class="m-card m-trash-card">
+        <MSwipeRow
+          v-for="entry in rows"
+          :key="entry.entry"
+          :id="'trash:' + entry.entry"
+          :actions="swipeActions"
+          :full-swipe="false"
+          @action="(key) => onSwipe(entry, key)"
+        >
+          <button type="button" class="m-row" @click="openSheet(entry, false)">
+            <span class="m-row-title">{{ entry.title || '无标题' }}</span>
+            <span class="m-row-meta">{{ metaOf(entry) }}</span>
+          </button>
+        </MSwipeRow>
+      </div>
     </div>
 
     <MSheet
@@ -175,5 +203,8 @@ function metaOf(entry: TrashEntry): string {
 .hint {
   font-size: 13px;
   color: var(--text-2);
+}
+.m-trash-card {
+  margin-top: 12px;
 }
 </style>

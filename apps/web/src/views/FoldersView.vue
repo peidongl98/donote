@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import type { FolderDTO } from '@donote/shared';
 import { DavError, foldersApi } from '@/storage/notes';
 import { useSelectionStore } from '@/stores/selection';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { flattenFolders, pickableFolders } from '@/utils/folder-tree';
+import { createLatest } from '@/utils/latest';
 import { useLongPress } from '@/utils/long-press';
 import AppHeader from '@/components/AppHeader.vue';
 import AppDialog from '@/components/AppDialog.vue';
@@ -13,6 +15,7 @@ import BatchToolbar from '@/components/BatchToolbar.vue';
 import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
+const router = useRouter();
 const folders = ref<FolderDTO[]>([]);
 const loading = ref(true);
 const ui = useUiStore();
@@ -114,6 +117,12 @@ function onPick(folder: FolderDTO): void {
   else enterSelect(folder.id);
 }
 
+/** 页面目录也能查看它目录里的内容（子文件夹与子笔记） */
+function openFolder(folder: FolderDTO): void {
+  sheetTarget.value = null;
+  void router.push(`/folders/${folder.id}`);
+}
+
 /**
  * 多选态和长按都要拦掉跳转。
  * 🔴 必须在**捕获阶段**：`RouterLink` 自己的 onClick 挂在 `<a>` 上、在目标阶段跑，
@@ -128,14 +137,18 @@ function onRowCapture(event: MouseEvent, folder: FolderDTO): void {
   if (sel.selecting && !long) sel.toggle(folder.id);
 }
 
+const loadLatest = createLatest();
 async function load(): Promise<void> {
+  const token = loadLatest.begin();
   loading.value = true;
   try {
-    folders.value = (await foldersApi.list()).items;
+    const res = await foldersApi.list();
+    if (!loadLatest.isLatest(token)) return;
+    folders.value = res.items;
   } catch {
-    ui.toast('文件夹加载失败');
+    if (loadLatest.isLatest(token)) ui.toast('文件夹加载失败');
   } finally {
-    loading.value = false;
+    if (loadLatest.isLatest(token)) loading.value = false;
   }
 }
 
@@ -343,8 +356,15 @@ watch(() => sync.dataVersion, load);
           <!-- 叶子也占同样宽的一格，名字才对得齐 -->
           <span v-else class="twist" aria-hidden="true" />
 
-          <RouterLink class="folder-link" :to="`/folders/${row.folder.id}`">
-            <span class="folder-name">📁 {{ row.folder.name }}</span>
+          <!--
+            与侧栏树同一口径：目录里有 index.md 时它是一个**页面**（📄，点开进笔记详情）；
+            没有 index.md 的才是普通文件夹（📁，进文件夹详情）。
+          -->
+          <RouterLink
+            class="folder-link"
+            :to="row.folder.page_id ? `/notes/${row.folder.page_id}` : `/folders/${row.folder.id}`"
+          >
+            <span class="folder-name">{{ row.folder.page_id ? '📄' : '📁' }} {{ row.folder.name }}</span>
             <span class="folder-count mono">{{ row.folder.note_count }}</span>
           </RouterLink>
           <button class="folder-more" type="button" aria-label="更多" @click="sheetTarget = row.folder">
@@ -375,6 +395,14 @@ watch(() => sync.dataVersion, load);
           <div class="sheet glass">
             <p class="sheet-title">{{ sheetTarget.name }}</p>
             <button type="button" class="sheet-item" @click="selectFromSheet(sheetTarget)">选择</button>
+            <button
+              v-if="sheetTarget.page_id"
+              type="button"
+              class="sheet-item"
+              @click="openFolder(sheetTarget)"
+            >
+              查看文件夹内容
+            </button>
             <button type="button" class="sheet-item" @click="openCreate(sheetTarget.id)">新建子文件夹</button>
             <button type="button" class="sheet-item" @click="openRename(sheetTarget)">重命名</button>
             <button type="button" class="sheet-item" @click="openMove(sheetTarget)">移动到…</button>
@@ -440,7 +468,7 @@ watch(() => sync.dataVersion, load);
           :style="{ paddingLeft: `calc(var(--sp-2) + ${row.depth * 18}px)` }"
           @click="submitMove(row.folder ? row.folder.id : null)"
         >
-          <template v-if="row.folder">📁 {{ row.folder.name }}</template>
+          <template v-if="row.folder">{{ row.folder.page_id ? '📄' : '📁' }} {{ row.folder.name }}</template>
           <template v-else>根目录</template>
         </button>
       </div>
