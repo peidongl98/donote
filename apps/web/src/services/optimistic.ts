@@ -23,6 +23,8 @@ export interface BackgroundTask {
   run: () => Promise<unknown>;
   /** 成功提示（不给就不弹） */
   done?: string;
+  /** 成功后提供「撤销」动作（显示 5s 的 toast 按钮） */
+  undo?: () => Promise<unknown> | unknown;
   /** 失败提示前缀，默认「删除失败，已恢复」 */
   fail?: string;
 }
@@ -36,7 +38,28 @@ export function runOptimistic(job: BackgroundTask): void {
   void (async () => {
     try {
       await job.run();
-      if (job.done) ui.toast(job.done, 2400);
+      if (job.done) {
+        if (job.undo) {
+          const undo = job.undo;
+          ui.toast(job.done, 5000, {
+            label: '撤销',
+            run: () => {
+              void (async () => {
+                try {
+                  await undo();
+                  sync.bumpData();
+                  ui.toast('已撤销', 2200);
+                } catch (undoErr) {
+                  const reason = undoErr instanceof DavError ? undoErr.message : undoErr instanceof Error ? undoErr.message : '';
+                  ui.toast(reason ? `撤销失败：${reason}` : '撤销失败', 3600);
+                }
+              })();
+            },
+          });
+        } else {
+          ui.toast(job.done, 2400);
+        }
+      }
     } catch (err) {
       const prefix = job.fail ?? '删除失败，已恢复';
       const reason = err instanceof DavError ? err.message : '';

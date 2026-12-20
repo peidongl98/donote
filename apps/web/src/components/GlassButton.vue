@@ -58,13 +58,13 @@ const isDisabled = computed(() => props.disabled || props.loading);
   color: var(--on-accent);
   /* 极淡径向渐变，不用纯色块、不用 Material 浮起阴影 */
   background:
-    radial-gradient(120% 160% at 20% 0%, rgba(255, 255, 255, 0.28), transparent 60%),
+    radial-gradient(120% 160% at 20% 0%, var(--sheen-strong), transparent 60%),
     var(--accent);
-  box-shadow: 0 6px 18px rgba(91, 168, 140, 0.22);
+  box-shadow: 0 6px 18px var(--accent-glow-soft);
 }
 
 .is-primary:hover:not(:disabled) {
-  box-shadow: 0 8px 22px rgba(91, 168, 140, 0.3);
+  box-shadow: 0 8px 22px var(--accent-glow);
 }
 
 .is-ghost {
@@ -90,7 +90,7 @@ const isDisabled = computed(() => props.disabled || props.loading);
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(255, 255, 255, 0.35) 50%,
+    var(--sheen-mid) 50%,
     transparent 100%
   );
   animation: shimmer 1.2s linear infinite;

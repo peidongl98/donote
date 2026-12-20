@@ -1,6 +1,6 @@
 {
   "name": "donote",
-  "version": "0.4.25",
+  "version": "0.4.29",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -15,6 +15,10 @@
     "android": "node scripts/build-android.mjs",
     "typecheck": "pnpm -r typecheck",
     "regress": "node scripts/regression/run-regression.cjs",
+    "lint:tokens": "node scripts/lint-design-tokens.cjs",
+    "lint:tokens:desktop": "node scripts/lint-design-tokens.cjs --scope=desktop",
+    "baseline": "node scripts/regression/visual-baseline.cjs --check",
+    "baseline:update": "node scripts/regression/visual-baseline.cjs --update",
     "release": "node scripts/release.mjs"
   },
   "devDependencies": {

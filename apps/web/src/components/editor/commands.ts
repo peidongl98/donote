@@ -127,8 +127,12 @@ export function snapshotOf(view: EditorView, current?: Selection): ToolbarSnapsh
   let listDepth = 0;
   let listKind: ToolbarSnapshot['listKind'] = null;
 
+  let inTableNow = false;
   for (let depth = $from.depth; depth > 0; depth -= 1) {
     const node = $from.node(depth);
+    // 表格祖先：prosemirror-tables 的 tableRole 标记（行节点是 "row"）；用新选区的 $from 判断，
+    // selectionUpdated 时 view.state 还是上一份选区，isInTable(state) 会读到旧位置
+    if (node.type.spec.tableRole === 'row') inTableNow = true;
     switch (node.type.name) {
       case 'heading':
         heading = Number(node.attrs.level) || 0;
@@ -194,7 +198,7 @@ export function snapshotOf(view: EditorView, current?: Selection): ToolbarSnapsh
     codeBlock,
     mermaid,
     link,
-    inTable: isInTable(state),
+    inTable: inTableNow,
     listDepth,
     listKind,
     canUndo: undoDepth(state) > 0,

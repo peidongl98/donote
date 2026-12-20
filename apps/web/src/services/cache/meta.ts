@@ -38,6 +38,15 @@ export function binaryFile(rel: string): string {
   return `attachments/${rel}`;
 }
 
+/**
+ * 冲突合并基线的落盘位置：`工作/周报.md` → `bases/工作/周报.md`。
+ * 首次本地改动时把当时云端那一版（本地副本）存下来；三路合并拿它当共同祖先。
+ * 推送成功（且没有并发改动）后删掉，避免随笔记数量无限膨胀。
+ */
+export function baseFile(rel: string): string {
+  return `bases/${rel}`;
+}
+
 /** 本地已知的附件（二进制）：随目录列表 / 离线插入一起进索引，图片列表与去重不必每次问云端 */
 export interface AttachmentRow {
   mtime: number;
@@ -74,10 +83,12 @@ export interface CacheMeta {
   notes: Record<string, NoteRow>;
   /** 本地已知的附件（已缓存或待补传），按相对路径索引 */
   attachments: Record<string, AttachmentRow>;
+  /** 最近一次成功同步（写云端 / 出站补发成功）的时刻，供同步状态查询 */
+  lastSyncedAt?: number;
 }
 
 export function emptyMeta(root: string): CacheMeta {
-  return { version: META_VERSION, root, updatedAt: 0, notes: {}, attachments: {} };
+  return { version: META_VERSION, root, updatedAt: 0, notes: {}, attachments: {}, lastSyncedAt: 0 };
 }
 
 /** 读 meta。文件缺失、损坏、版本对不上、或同步根换了，一律当作「没有缓存」。 */
@@ -105,6 +116,10 @@ export async function loadMeta(store: CacheStore, root: string): Promise<CacheMe
       notes: parsed.notes,
       // 旧版 meta.json 没有这一项：按空表处理，不丢已有笔记索引
       attachments,
+      lastSyncedAt:
+        typeof parsed.lastSyncedAt === 'number' && Number.isFinite(parsed.lastSyncedAt)
+          ? parsed.lastSyncedAt
+          : 0,
     };
   } catch {
     return emptyMeta(root);

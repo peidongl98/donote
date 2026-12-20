@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { notesApi } from '@/storage/notes';
 import { requestBudget } from '@/storage/gate';
@@ -20,7 +20,14 @@ import { useThemeStore } from '@/stores/theme';
 import { useUiStore } from '@/stores/ui';
 import { formatTime, relativeTime } from '@/utils/format';
 import AppHeader from '@/components/AppHeader.vue';
+import AppDialog from '@/components/AppDialog.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
+import UiIcon from '@/components/UiIcon.vue';
+import ReaderPanel from '@/components/ReaderPanel.vue';
+import { readSyncStatus, retrySyncNow, type SyncStatus } from '@/services/sync-status';
+import { exportVaultBackup, hasBackupApi, restoreVaultBackup, type RestoreMode } from '@/services/vault-backup';
+import { deliverFile } from '@/services/export-save';
+import { readReaderPrefs, writeReaderPrefs, type ReaderPrefs } from '@/services/reader-prefs';
 
 const webdav = useWebdavStore();
 const sync = useSyncStore();
@@ -176,6 +183,127 @@ async function onUpdateAction(): Promise<void> {
   await onCheckUpdate();
 }
 
+/* ---------------------- 0.4.29 同步状态 / 备份恢复 / 阅读偏好 ---------------------- */
+
+const syncState = ref<SyncStatus | null>(null);
+const syncRetrying = ref(false);
+let syncPoll: ReturnType<typeof setInterval> | null = null;
+
+async function refreshSyncState(): Promise<void> {
+  syncState.value = await readSyncStatus();
+}
+
+async function onRetrySync(): Promise<void> {
+  if (syncRetrying.value) return;
+  syncRetrying.value = true;
+  try {
+    const ok = await retrySyncNow();
+    if (ok) {
+      ui.toast('已触发同步重试');
+      await refreshSyncState();
+      return;
+    }
+    try {
+      await sync.syncNow();
+      ui.toast('已触发同步');
+      await refreshSyncState();
+    } catch {
+      ui.toast('当前无法触发同步');
+    }
+  } finally {
+    syncRetrying.value = false;
+  }
+}
+
+const syncStateText = computed(() => {
+  if (webdav.isLocal) return '本地目录模式（不与网盘同步）';
+  if (sync.offline) return '离线（正在使用本地缓存）';
+  if (syncState.value?.draining) return '同步中…';
+  if (syncState.value && syncState.value.pending > 0) return `待补发 ${syncState.value.pending} 条`;
+  return '已同步';
+});
+
+const lastSyncText = computed(() => {
+  const at = syncState.value?.lastSyncedAt ?? null;
+  if (!at) return '还没有同步记录';
+  return `${formatTime(at)}（${relativeTime(at)}）`;
+});
+
+const backupReady = hasBackupApi();
+const exportingBackup = ref(false);
+const restoringBackup = ref(false);
+const restoreOpen = ref(false);
+const restoreMode = ref<RestoreMode>('merge');
+const pendingBackupFile = ref<File | null>(null);
+const restoreInput = ref<HTMLInputElement | null>(null);
+
+async function onExportBackup(): Promise<void> {
+  if (exportingBackup.value) return;
+  exportingBackup.value = true;
+  ui.toast('正在打包整库备份…', 8000);
+  try {
+    const res = await exportVaultBackup();
+    const saved = await deliverFile(res.filename, res.blob, 'application/zip');
+    if (saved === 'canceled') {
+      ui.toast('已取消导出', 2400);
+      return;
+    }
+    ui.toast(`备份已导出：${res.notes} 篇笔记 · ${res.folders} 个文件夹 · ${res.assets} 个附件`, 4200);
+  } catch (err) {
+    ui.toast(err instanceof Error ? `导出失败：${err.message}` : '导出失败', 3600);
+  } finally {
+    exportingBackup.value = false;
+  }
+}
+
+function pickRestoreFile(): void {
+  restoreInput.value?.click();
+}
+
+function onRestoreFilePicked(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0] ?? null;
+  input.value = '';
+  if (!file) return;
+  pendingBackupFile.value = file;
+  restoreMode.value = 'merge';
+  restoreOpen.value = true;
+}
+
+async function confirmRestore(): Promise<void> {
+  const file = pendingBackupFile.value;
+  if (!file || restoringBackup.value) return;
+  restoringBackup.value = true;
+  try {
+    const res = await restoreVaultBackup(file, restoreMode.value);
+    restoreOpen.value = false;
+    pendingBackupFile.value = null;
+    sync.bumpData();
+    ui.toast(`恢复完成：新增 ${res.created} · 更新 ${res.updated} · 跳过 ${res.skipped}`, 4400);
+  } catch (err) {
+    ui.toast(err instanceof Error ? `恢复失败：${err.message}` : '恢复失败', 4000);
+  } finally {
+    restoringBackup.value = false;
+  }
+}
+
+const readerPrefs = ref<ReaderPrefs>(readReaderPrefs());
+function onReaderPrefs(next: ReaderPrefs): void {
+  readerPrefs.value = next;
+  writeReaderPrefs(next);
+}
+
+watch(
+  () => sync.dataVersion,
+  () => {
+    void refreshSyncState();
+    void notesApi
+      .list({ trash: true, limit: 1 })
+      .then((res) => (trashCount.value = res.total))
+      .catch(() => {});
+  },
+);
+
 onMounted(async () => {
   version.value = await appVersion();
   try {
@@ -183,12 +311,18 @@ onMounted(async () => {
   } catch {
     // 统计失败不影响设置项本身
   }
-  budgetTimer = setInterval(() => (budget.value = requestBudget()), 5000);
+  void refreshSyncState();
+  syncPoll = setInterval(() => {
+    budget.value = requestBudget();
+    void refreshSyncState();
+  }, 5000);
 });
 
 onUnmounted(() => {
   if (budgetTimer) clearInterval(budgetTimer);
   budgetTimer = null;
+  if (syncPoll) clearInterval(syncPoll);
+  syncPoll = null;
 });
 
 const localKindText = computed(() => {
@@ -372,6 +506,85 @@ async function onDisconnect(): Promise<void> {
         </div>
       </div>
 
+      <!-- 0.4.29：后台同步状态（待补发 / 同步中 / 最近成功 / 离线）+ 手动重试 -->
+      <p class="section-title">同步状态</p>
+      <div class="card-plain" data-testid="sync-status-card">
+        <p class="line">
+          <span class="line-key">状态</span>
+          <span class="line-val" data-testid="sync-state-text">{{ syncStateText }}</span>
+        </p>
+        <p class="line">
+          <span class="line-key">待补发</span>
+          <span class="line-val mono">{{ syncState ? `${syncState.pending} 条` : '—' }}</span>
+        </p>
+        <p class="line">
+          <span class="line-key">最近同步</span>
+          <span class="line-val">{{ lastSyncText }}</span>
+        </p>
+        <p class="line">
+          <span class="line-key">连接</span>
+          <span class="line-val">{{ webdav.isLocal ? '本地目录' : sync.offline ? '离线' : '在线' }}</span>
+        </p>
+      </div>
+      <button
+        class="secondary"
+        type="button"
+        data-testid="retry-sync"
+        :disabled="syncRetrying"
+        @click="onRetrySync"
+      >
+        {{ syncRetrying ? '正在重试…' : '立即重试' }}
+      </button>
+
+      <p class="section-title">备份与恢复</p>
+      <div class="card-plain">
+        <p class="line">
+          <span class="line-key">整库备份</span>
+          <span class="line-val">Markdown + 附件 + 文件夹结构（ZIP）</span>
+        </p>
+        <p class="line">
+          <span class="line-key">恢复方式</span>
+          <span class="line-val">合并只补回缺失笔记（同名跳过）；覆盖用备份替换同名笔记，均不删除现有额外笔记</span>
+        </p>
+      </div>
+      <div class="row-btns">
+        <button
+          class="secondary"
+          type="button"
+          data-testid="export-backup"
+          :disabled="exportingBackup || !backupReady"
+          :title="backupReady ? '导出整个笔记库为 ZIP' : '当前版本暂未提供备份能力'"
+          @click="onExportBackup"
+        >
+          {{ exportingBackup ? '正在打包…' : '导出整库备份' }}
+        </button>
+        <button
+          class="secondary"
+          type="button"
+          data-testid="restore-backup"
+          :disabled="restoringBackup || !backupReady"
+          :title="backupReady ? '从 ZIP 恢复笔记库' : '当前版本暂未提供备份能力'"
+          @click="pickRestoreFile"
+        >
+          恢复备份…
+        </button>
+      </div>
+      <input
+        ref="restoreInput"
+        class="hidden-file"
+        type="file"
+        accept=".zip,application/zip"
+        aria-hidden="true"
+        tabindex="-1"
+        @change="onRestoreFilePicked"
+      />
+
+      <p class="section-title">阅读偏好</p>
+      <div class="card-plain reader-card">
+        <ReaderPanel inline :prefs="readerPrefs" @update:prefs="onReaderPrefs" />
+      </div>
+      <p class="hint">字号 / 行距 / 正文字体保存在本机，编辑页与预览共用；正文框页宽可在编辑页里按住 Ctrl 拖边缘或打开「阅读设置」调整。</p>
+
       <div class="row-btns">
         <button class="secondary" type="button" :disabled="!sync.usable" @click="onOpenCacheDir">
           打开缓存目录
@@ -402,11 +615,7 @@ async function onDisconnect(): Promise<void> {
       </div>
       <div class="tile as-row">
         <span class="tile-icon">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <path d="M12 4v16" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <path d="M12 20a8 8 0 0 0 0-16Z" fill="currentColor" />
-          </svg>
+          <UiIcon name="contrast" :size="20" :stroke="1.6" />
         </span>
         <span class="tile-main">
           <span class="tile-name">主题</span>
@@ -464,6 +673,25 @@ async function onDisconnect(): Promise<void> {
         {{ signingOut ? '正在退出…' : webdav.isLocal ? '退出本地模式' : '断开连接' }}
       </button>
     </div>
+
+    <AppDialog
+      :open="restoreOpen"
+      title="恢复整库备份"
+      confirm-label="开始恢复"
+      :busy="restoringBackup"
+      @close="restoreOpen = false; pendingBackupFile = null"
+      @confirm="confirmRestore"
+    >
+      <p class="restore-file">将恢复：{{ pendingBackupFile?.name || '备份.zip' }}</p>
+      <label class="restore-opt">
+        <input v-model="restoreMode" type="radio" value="merge" />
+        <span><strong>合并</strong>：只补回备份里缺失的笔记；同名笔记跳过，保留现有内容</span>
+      </label>
+      <label class="restore-opt">
+        <input v-model="restoreMode" type="radio" value="overwrite" />
+        <span><strong>覆盖</strong>：同名笔记用备份里的版本替换，不删除现有额外笔记</span>
+      </label>
+    </AppDialog>
   </div>
 </template>
 
@@ -583,7 +811,7 @@ async function onDisconnect(): Promise<void> {
   width: 22px;
   height: 22px;
   border-radius: var(--r-pill);
-  background: #fff;
+  background: var(--on-accent);
   box-shadow: var(--shadow-1);
   transition: transform var(--dur) var(--ease-spring);
 }
@@ -728,5 +956,36 @@ async function onDisconnect(): Promise<void> {
 
 .logout:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.hidden-file {
+  display: none;
+}
+
+.reader-card {
+  padding: 6px var(--sp-2);
+}
+
+.restore-file {
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  word-break: break-all;
+}
+
+.restore-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.restore-opt input {
+  margin-top: 3px;
+  accent-color: var(--accent);
 }
 </style>

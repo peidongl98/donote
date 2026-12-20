@@ -8,7 +8,7 @@
  * 时间只有顶层条目有，30 天到期整条一起清（自动清理在设置页，见 `purgeExpiredTrash`）。
  * 允许整条恢复，也允许单独恢复 / 彻底删除某一子项 —— 摘出去的子项不再受原时间约束。
  */
-import { onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { createLatest } from '@/utils/latest';
 import type { TrashChild, TrashEntry } from '@/storage/notes';
@@ -29,7 +29,11 @@ import { runOptimistic } from '@/services/optimistic';
 import AppDialog from '@/components/AppDialog.vue';
 import AppHeader from '@/components/AppHeader.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import DeskSkeleton from '@/components/DeskSkeleton.vue';
+import SelectToggle from '@/components/SelectToggle.vue';
+import UiIcon from '@/components/UiIcon.vue';
 import TrashNode from '@/components/TrashNode.vue';
+import { navArea } from '@/utils/overlay-state';
 
 const entries = ref<TrashEntry[]>([]);
 const loading = ref(true);
@@ -49,6 +53,112 @@ const purgeTarget = ref<{ node: TrashEntry | TrashChild; entry: TrashEntry; top:
 /** 单独恢复带附件的笔记：先问一句 */
 const assetsTarget = ref<{ node: TrashEntry | TrashChild; entry: TrashEntry } | null>(null);
 
+/* ------------------------------ 顶层条目多选批量 ------------------------------ */
+const selecting = ref(false);
+const selectedIds = ref<Set<string>>(new Set());
+const anchor = ref<string | null>(null);
+const entryIds = computed(() => entries.value.map((entry) => entry.entry));
+const selectedEntries = computed(() => entries.value.filter((entry) => selectedIds.value.has(entry.entry)));
+const selectedCount = computed(() => selectedEntries.value.length);
+
+function enterSelect(seed?: string): void {
+  if (!selecting.value) {
+    selecting.value = true;
+    selectedIds.value = new Set();
+    anchor.value = null;
+  }
+  if (seed) toggleEntry(seed);
+}
+
+function exitSelect(): void {
+  selecting.value = false;
+  selectedIds.value = new Set();
+  anchor.value = null;
+}
+
+function toggleEntry(id: string): void {
+  if (!selecting.value) enterSelect();
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = next;
+  anchor.value = id;
+}
+
+function rangeEntry(id: string): void {
+  if (!selecting.value) enterSelect();
+  const all = entryIds.value;
+  const from = anchor.value ? all.indexOf(anchor.value) : -1;
+  const to = all.indexOf(id);
+  if (from < 0 || to < 0) {
+    toggleEntry(id);
+    return;
+  }
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  selectedIds.value = new Set(all.slice(start, end + 1));
+}
+
+function selectAllEntries(): void {
+  if (!entries.value.length) return;
+  selecting.value = true;
+  selectedIds.value = new Set(entryIds.value);
+  anchor.value = entryIds.value[0] ?? null;
+}
+
+/** 批量确认：purge = 彻底删除选中；empty = 清空回收站 */
+const bulkConfirm = ref<'' | 'purge' | 'empty'>('');
+
+async function restoreSelected(): Promise<void> {
+  if (busy.value || !selectedEntries.value.length) return;
+  const items = [...selectedEntries.value];
+  busy.value = true;
+  let ok = 0;
+  let failed = 0;
+  try {
+    for (const entry of items) {
+      try {
+        await restoreTrashEntry(entry);
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    exitSelect();
+    await load({ quiet: true });
+    ui.toast(failed ? `已恢复 ${ok} 条，${failed} 条失败` : `已恢复 ${ok} 条`, 3600);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function runBulkConfirm(): Promise<void> {
+  const kind = bulkConfirm.value;
+  bulkConfirm.value = '';
+  if (busy.value) return;
+  const items = kind === 'empty' ? [...entries.value] : [...selectedEntries.value];
+  if (!items.length) return;
+  busy.value = true;
+  let ok = 0;
+  let failed = 0;
+  try {
+    for (const entry of items) {
+      try {
+        await purgeTrashEntry(entry);
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    exitSelect();
+    await load({ quiet: true });
+    const verb = kind === 'empty' ? '清空' : '彻底删除';
+    ui.toast(failed ? `已${verb} ${ok} 条，${failed} 条失败` : `已${verb} ${ok} 条`, 3600);
+  } finally {
+    busy.value = false;
+  }
+}
+
 /**
  * 列回收站。
  *
@@ -64,6 +174,11 @@ async function load(options: { quiet?: boolean } = {}): Promise<void> {
     const list = await listTrashEntries();
     if (!loadLatest.isLatest(token)) return;
     entries.value = list;
+    const alive = new Set(list.map((entry) => entry.entry));
+    if (selectedIds.value.size) {
+      selectedIds.value = new Set([...selectedIds.value].filter((id) => alive.has(id)));
+    }
+    if (selecting.value && !selectedIds.value.size) exitSelect();
   } catch (err) {
     // 同上：撞限流时得让用户知道是「服务器让等一会」，不是「回收站坏了」
     if (loadLatest.isLatest(token)) {
@@ -148,14 +263,107 @@ function confirmAssets(): void {
   if (target) void runRestore(target.node, target.entry, false);
 }
 
+/* ------------------------------ 键盘导航（顶层条目） ------------------------------ */
+
+const kbIndex = ref(-1);
+
+function focusEntryAt(index: number): void {
+  if (!entries.value.length) return;
+  const next = Math.max(0, Math.min(entries.value.length - 1, index));
+  kbIndex.value = next;
+  void nextTick(() => {
+    document.querySelector(`.trash-page [data-kb-row="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function onWindowKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Escape') {
+    if (menuEntry.value) {
+      event.preventDefault();
+      menuEntry.value = null;
+      return;
+    }
+    if (bulkConfirm.value || assetsTarget.value || purgeTarget.value) return;
+    if (selecting.value) {
+      event.preventDefault();
+      exitSelect();
+      return;
+    }
+    if (kbIndex.value >= 0) {
+      event.preventDefault();
+      kbIndex.value = -1;
+    }
+    return;
+  }
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      active.isContentEditable ||
+      active.closest('.ProseMirror'))
+  ) {
+    return;
+  }
+  if (document.querySelector('.mask, .sheet-mask, [role="dialog"], [role="menu"]')) return;
+  if (navArea.current === 'sidebar') return;
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && !event.altKey && event.key.toLowerCase() === 'a') {
+    if (!entries.value.length) return;
+    event.preventDefault();
+    selectAllEntries();
+    return;
+  }
+  if (mod || event.altKey) return;
+  if (selecting.value) return;
+  const list = entries.value;
+  if (!list.length) return;
+  const key = event.key;
+  if (key === 'ArrowDown' || key === 'j') {
+    event.preventDefault();
+    focusEntryAt(kbIndex.value < 0 ? 0 : kbIndex.value + 1);
+  } else if (key === 'ArrowUp' || key === 'k') {
+    event.preventDefault();
+    focusEntryAt(kbIndex.value < 0 ? 0 : kbIndex.value - 1);
+  } else if (key === 'Home') {
+    event.preventDefault();
+    focusEntryAt(0);
+  } else if (key === 'End') {
+    event.preventDefault();
+    focusEntryAt(list.length - 1);
+  } else if (key === 'Enter' && kbIndex.value >= 0) {
+    const entry = list[kbIndex.value];
+    if (!entry) return;
+    event.preventDefault();
+    openEntry(entry);
+  } else if ((key === 'Delete' || key === 'Backspace') && kbIndex.value >= 0) {
+    const entry = list[kbIndex.value];
+    if (!entry) return;
+    event.preventDefault();
+    askPurge(entry, entry, true);
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('keydown', onWindowKey);
   // 先给列表：清理是后台动作，不该挡住第一屏
   await load();
   void cleanExpired();
 });
 
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKey));
+
 /** 缓存层在后台校验出云端有更新，列表跟着刷一次（安静地刷，不退回骨架屏） */
-watch(() => sync.dataVersion, () => load({ quiet: true }));
+watch(() => sync.dataVersion, () => void load({ quiet: true }));
+
+watch(
+  () => entries.value.length,
+  () => {
+    if (kbIndex.value >= entries.value.length) kbIndex.value = entries.value.length - 1;
+  },
+);
 
 const purgeLabel = (): string => {
   const target = purgeTarget.value;
@@ -168,30 +376,26 @@ const purgeLabel = (): string => {
 </script>
 
 <template>
-  <div class="page page-full">
-    <AppHeader :crumbs="[{ label: '回收站' }]" back back-to="/settings" />
+  <div class="page page-full trash-page" @pointerenter="navArea.current = 'main'">
+    <AppHeader :crumbs="[{ label: '回收站' }]" back back-to="/settings">
+      <template #actions>
+        <SelectToggle
+          v-if="!loading && entries.length"
+          :selecting="selecting"
+          @start="selectAllEntries"
+          @exit="exitSelect"
+        />
+      </template>
+    </AppHeader>
 
     <div class="page-body">
-      <EmptyState
-        v-if="loading"
-        loading
-        title="加载中"
-        loading-hint="正在读取删除记录 —— 网盘限速，每条约要排 3 秒，条数多时会慢"
-      />
+      <template v-if="loading">
+        <DeskSkeleton kind="rows" :count="4" />
+        <p class="load-hint">正在读取删除记录 —— 网盘限速，每条约要排 3 秒，条数多时会慢</p>
+      </template>
 
       <EmptyState v-else-if="!entries.length" title="回收站是空的" hint="删除笔记后会先进入这里，随时可以恢复">
-        <template #icon>
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-            <path
-              d="M6 7.5h12M9.5 7.5V6a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 6v1.5M8 7.5l.6 10A1.5 1.5 0 0 0 10.1 19h3.8a1.5 1.5 0 0 0 1.5-1.5l.6-10"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </template>
+        <template #icon><UiIcon name="trash" :size="24" /></template>
       </EmptyState>
 
       <p v-else class="lead">
@@ -201,17 +405,23 @@ const purgeLabel = (): string => {
 
       <div v-if="!loading && entries.length" class="stack">
         <TrashNode
-          v-for="entry in entries"
+          v-for="(entry, index) in entries"
           :key="entry.entry"
           :node="entry"
           :entry="entry"
           top
           :depth="0"
           :busy="busy"
+          :selectable="selecting"
+          :selected="selectedIds.has(entry.entry)"
+          :focused="index === kbIndex"
+          :kb-row="index"
           @restore="askRestore"
           @purge="askPurge"
           @open="openEntry"
           @menu="menuEntry = $event"
+          @toggle="toggleEntry($event.entry)"
+          @range="rangeEntry($event.entry)"
         />
       </div>
     </div>
@@ -268,6 +478,51 @@ const purgeLabel = (): string => {
     >
       <p class="tip">{{ purgeLabel() }}将被从你的网盘里永久删除，无法恢复。</p>
     </AppDialog>
+
+    <AppDialog
+      :open="!!bulkConfirm"
+      :title="bulkConfirm === 'empty' ? '清空回收站？' : '彻底删除选中的条目？'"
+      :confirm-label="bulkConfirm === 'empty' ? '清空回收站' : '彻底删除'"
+      danger
+      :busy="busy"
+      @close="bulkConfirm = ''"
+      @confirm="runBulkConfirm"
+    >
+      <p v-if="bulkConfirm === 'empty'" class="tip">
+        回收站里的 {{ entries.length }} 条记录将被永久删除，无法恢复。
+      </p>
+      <p v-else class="tip">
+        选中的 {{ selectedCount }} 条记录将被从你的网盘里永久删除，无法恢复。
+      </p>
+    </AppDialog>
+
+    <Transition name="trash-bar">
+      <div v-if="selecting" class="trash-bar glass" role="toolbar" aria-label="回收站批量操作">
+        <span class="count">已选 {{ selectedCount }} 项</span>
+        <div class="ops">
+          <button type="button" class="op" :disabled="busy || !selectedCount" @click="restoreSelected">
+            <UiIcon name="restore" :size="16" />恢复选中
+          </button>
+          <button
+            type="button"
+            class="op is-danger"
+            :disabled="busy || !selectedCount"
+            @click="bulkConfirm = 'purge'"
+          >
+            <UiIcon name="delete" :size="16" />彻底删除
+          </button>
+          <button
+            type="button"
+            class="op is-danger"
+            :disabled="busy || !entries.length"
+            @click="bulkConfirm = 'empty'"
+          >
+            <UiIcon name="trash" :size="16" />清空回收站
+          </button>
+        </div>
+        <button type="button" class="cancel" :disabled="busy" @click="exitSelect">取消</button>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -278,5 +533,103 @@ const purgeLabel = (): string => {
   color: var(--text-2);
 }
 
+.stack {
+  padding-bottom: 96px;
+}
 
+.load-hint {
+  margin-top: var(--sp-1);
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.trash-bar {
+  position: fixed;
+  left: calc(var(--content-offset) + (100% - var(--content-offset)) / 2);
+  bottom: var(--sp-4);
+  transform: translateX(-50%);
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  width: min(calc(100% - var(--content-offset) - 2 * var(--sp-3)), 720px);
+  padding: 10px var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--glass-bg);
+  box-shadow: var(--shadow-2);
+}
+
+.count {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops {
+  display: flex;
+  gap: 4px;
+}
+
+.op,
+.cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-smooth);
+}
+
+.op {
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  color: var(--text);
+}
+
+.op.is-danger {
+  color: var(--danger);
+}
+
+.op:hover:not(:disabled),
+.cancel:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.cancel {
+  color: var(--text-2);
+}
+
+.op:disabled,
+.cancel:disabled {
+  opacity: 0.45;
+}
+
+.trash-bar-enter-active,
+.trash-bar-leave-active {
+  transition:
+    opacity var(--dur) var(--ease-smooth),
+    transform var(--dur) var(--ease-spring);
+}
+
+.trash-bar-enter-from,
+.trash-bar-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 14px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trash-bar-enter-active,
+  .trash-bar-leave-active {
+    transition: none;
+  }
+}
 </style>

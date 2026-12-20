@@ -4,6 +4,7 @@ import type { NoteSummaryDTO } from '@donote/shared';
 import { cleanExcerpt, formatTime } from '@/utils/format';
 import { useSyncStore } from '@/stores/sync';
 import { useLongPress } from '@/utils/long-press';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = defineProps<{
   note: NoteSummaryDTO;
@@ -11,6 +12,12 @@ const props = defineProps<{
   /** 多选态：卡片不再跳转，点一下就是切换选中 */
   selectable?: boolean;
   selected?: boolean;
+  /** 搜索关键词：标题/摘要安全高亮（分片渲染，禁止 v-html） */
+  keyword?: string;
+  /** 键盘导航焦点（↑/↓ 或 j/k 移动） */
+  focused?: boolean;
+  /** 存在同一篇笔记的另一端冲突快照（标题旁小徽标） */
+  conflict?: boolean;
 }>();
 const emit = defineEmits<{
   menu: [note: NoteSummaryDTO];
@@ -26,6 +33,33 @@ const sync = useSyncStore();
 const excerpt = computed(() => cleanExcerpt(props.note.excerpt).slice(0, 90));
 /** 本机还没有正文副本 —— 断网时这篇打不开，所以画成浅灰 */
 const uncached = computed(() => !props.note.deleted_at && !sync.hasCopy(props.note.id));
+const childCount = computed(() => props.note.child_note_count ?? 0);
+
+interface TextPart {
+  text: string;
+  hit: boolean;
+}
+
+/** 按关键词切成安全文本片段（大小写不敏感；正则元字符转义），模板逐片渲染 */
+function splitParts(text: string, raw: string): TextPart[] {
+  const query = raw.trim();
+  if (!query) return [{ text, hit: false }];
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(escaped, 'gi');
+  const out: TextPart[] = [];
+  let last = 0;
+  for (const match of text.matchAll(re)) {
+    const index = match.index ?? 0;
+    if (index > last) out.push({ text: text.slice(last, index), hit: false });
+    out.push({ text: match[0], hit: true });
+    last = index + match[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last), hit: false });
+  return out.length ? out : [{ text, hit: false }];
+}
+
+const titleParts = computed(() => splitParts(props.note.title, props.keyword ?? ''));
+const excerptParts = computed(() => splitParts(excerpt.value, props.keyword ?? ''));
 
 const press = useLongPress(() => emit('longpress', props.note));
 
@@ -71,7 +105,13 @@ function onMenu(): void {
 <template>
   <div
     class="card glass"
-    :class="{ 'is-uncached': uncached, 'is-selectable': selectable, 'is-selected': selected }"
+    :class="{
+      'is-uncached': uncached,
+      'is-selectable': selectable,
+      'is-selected': selected,
+      'is-kb-focus': focused,
+    }"
+    :data-note-id="note.id"
     @contextmenu.prevent="onMenu"
     @click.capture="onCapture"
     @pointerdown="press.start"
@@ -86,16 +126,7 @@ function onMenu(): void {
       :aria-label="selected ? '取消选择' : '选择'"
       @click.stop="onPick"
     >
-      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-        <path
-          d="m5 12.5 4.5 4.5L19 7.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <UiIcon name="check" :size="14" :stroke="2.4" />
     </button>
 
     <RouterLink class="main" :to="`/notes/${note.id}`">
@@ -106,42 +137,23 @@ function onMenu(): void {
           同一份列表在三端看着像三套字体。
         -->
         <h3 class="title">
-          <svg class="kind" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-            <path
-              d="M6 3.75h9.5a2.75 2.75 0 0 1 2.75 2.75v13.75H8.75A2.75 2.75 0 0 1 6 17.5V3.75Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linejoin="round"
-            />
-            <path d="M9.5 9h5M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-          <span class="t">{{ note.title }}</span>
+          <UiIcon class="kind" name="note" :size="15" />
+          <span class="t"><template v-for="(part, i) in titleParts" :key="i"><mark v-if="part.hit" class="hl">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
         </h3>
+        <span v-if="conflict" class="conflict-badge" title="这篇笔记在另一端也有修改，打开后可对比">有另一版本</span>
         <time class="time">{{ formatTime(note.updated_at) }}</time>
       </div>
-      <p v-if="excerpt" class="excerpt">{{ excerpt }}</p>
+      <p v-if="excerpt" class="excerpt"><template v-for="(part, i) in excerptParts" :key="i"><mark v-if="part.hit" class="hl">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></p>
+      <span v-if="childCount > 0" class="child-badge">{{ childCount }} 篇子笔记</span>
       <span v-if="folderName" class="folder">
-        <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-          <path
-            d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.5h6A2.5 2.5 0 0 1 20 10v6.5A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon name="folder" :size="13" />
         {{ folderName }}
       </span>
       <span v-if="note.deleted_at" class="deleted">已删除</span>
     </RouterLink>
 
     <button class="more" type="button" aria-label="更多操作" @click.prevent.stop="emit('menu', note)">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <circle cx="5" cy="12" r="1.6" fill="currentColor" />
-        <circle cx="12" cy="12" r="1.6" fill="currentColor" />
-        <circle cx="19" cy="12" r="1.6" fill="currentColor" />
-      </svg>
+      <UiIcon name="more" :size="18" />
     </button>
   </div>
 </template>
@@ -218,10 +230,43 @@ function onMenu(): void {
   text-overflow: ellipsis;
 }
 
+.hl {
+  padding: 0 1px;
+  border-radius: var(--r-xs);
+  background: var(--accent-soft);
+  color: inherit;
+  font-weight: 650;
+}
+
+.child-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 1px 7px;
+  border-radius: var(--r-pill, 999px);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+}
+
 .time {
   flex: none;
   font-size: 12px;
   color: var(--text-2);
+}
+
+.conflict-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+  white-space: nowrap;
 }
 
 .more {
@@ -320,7 +365,7 @@ html[data-touch='1'] .excerpt {
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  border-radius: var(--r-pill);
   border: 1.5px solid var(--surface-border);
   background: var(--surface);
   color: transparent;

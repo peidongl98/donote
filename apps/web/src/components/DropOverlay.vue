@@ -10,15 +10,15 @@
  * 交互刻意做到最简：拖进来显示一层「松手导入」，松手后按「3/10」推进度，结束时 toast 汇总。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useUiStore } from '@/stores/ui';
 import { isTauriRuntime } from '@/storage/transport';
-import { containerDirOf, decodeId } from '@/storage/notes';
 import { importItems, itemsFromFiles, itemsFromPaths, type ImportItem, type ImportOptions } from '@/services/import-drop';
 import { resolveDropPoint, setDropHover, type DropPoint } from '@/services/drop-target';
 
 const ui = useUiStore();
 const route = useRoute();
+const router = useRouter();
 const dragging = ref(false);
 const progress = ref('');
 const busy = ref(false);
@@ -26,28 +26,19 @@ const busy = ref(false);
 const target = ref<DropPoint | null>(null);
 
 /**
- * 正在看某篇笔记时，拖进来的 .md 变成它的**子页面**（Notion 的行为：拖到页面下 = 挂上去）。
+ * 正在看某篇笔记时，拖进来的 .md 变成它的**子笔记**（Notion 的行为：拖到笔记上 = 挂上去）。
  * 其它页面维持原样（各变成一篇同级笔记）。
- *
- * 落点由 `containerDirOf` 决定：页面 → 它自己的目录；普通笔记 → 它所在的目录。
- * `null` 表示「当前不是笔记详情页」，走老行为。
  */
-const hostDir = computed<string | null>(() => {
+const routeNoteId = computed<string | null>(() => {
   if (route.name !== 'note') return null;
-  const id = String(route.params.id ?? '');
-  if (!id) return null;
-  try {
-    return containerDirOf(decodeId(id));
-  } catch {
-    return null; // id 不是合法 base64url（手改地址栏），当普通页面处理
-  }
+  return String(route.params.id ?? '') || null;
 });
 
 /**
  * 拖进来的 .md 落在哪儿。
  *
- * 落在侧栏某一行上 → 那一行代表的目录（文件夹行 = 它自己，笔记行 = 它所在的目录）；
- * 没落在行上 → 沿用老行为：正在看某篇笔记时拖进来的变成它的**子页面**，否则各是一篇同级笔记。
+ * 落在侧栏某一行上 → 文件夹行导入到该文件夹、笔记行导入成那篇笔记的子笔记；
+ * 没落在行上 → 正在看某篇笔记时拖进来的变成它的**子笔记**，否则各是一篇同级笔记。
  */
 async function run(items: ImportItem[], point: DropPoint | null): Promise<void> {
   if (!items.length) {
@@ -57,8 +48,13 @@ async function run(items: ImportItem[], point: DropPoint | null): Promise<void> 
   busy.value = true;
   progress.value = `导入中 0/${items.length}`;
   const options: ImportOptions = point
-    ? { baseFolderId: point.folderId }
-    : { asChildPagesOf: hostDir.value };
+    ? point.noteId
+      ? { asChildOfNoteId: point.noteId }
+      : { baseFolderId: point.folderId }
+    : routeNoteId.value
+      ? { asChildOfNoteId: routeNoteId.value }
+      : {};
+  const childParent = options.asChildOfNoteId ?? null;
   try {
     const result = await importItems(items, {
       ...options,
@@ -66,15 +62,22 @@ async function run(items: ImportItem[], point: DropPoint | null): Promise<void> 
         progress.value = `导入中 ${done}/${total}`;
       },
     });
+    if (childParent && result.upgraded && result.parentId) {
+      if (route.name === 'note' && String(route.params.id ?? '') === childParent) {
+        await router.replace(`/notes/${result.parentId}`);
+      }
+    }
     if (point) {
       ui.toast(
-        `已导入 ${result.notes} 篇到${point.folderId ? `「${point.label}」` : '未归类'}`,
+        point.noteId
+          ? `已导入 ${result.notes} 篇子笔记到「${point.label}」`
+          : `已导入 ${result.notes} 篇到${point.folderId ? `「${point.label}」` : '未归类'}`,
         3200,
       );
     } else {
       ui.toast(
-        hostDir.value !== null
-          ? `已导入 ${result.notes} 个子页面`
+        routeNoteId.value
+          ? `已导入 ${result.notes} 篇子笔记`
           : `已导入 ${result.notes} 篇笔记${result.folders ? `、${result.folders} 个文件夹` : ''}`,
         3200,
       );
@@ -163,7 +166,7 @@ async function listenTauri(): Promise<void> {
     const payload = event.payload;
     if (payload.type === 'over' || payload.type === 'enter') {
       dragging.value = true;
-      // 压在侧栏某一行上时那一行亮起来 —— 松手就落到那儿，不再由「当前页面」决定
+      // 压在侧栏某一行上时那一行亮起来 —— 松手就落到那儿，不再由当前视图决定
       const at = toClientPosition(payload.position);
       if (at) hoverAt(at.x, at.y);
       else clearHover();
@@ -211,10 +214,12 @@ onBeforeUnmount(() => {
         <p class="drop-tip">
           {{
             target
-              ? `放进${target.folderId ? `「${target.label}」` : '未归类'}`
-              : hostDir !== null
-                ? '.md 会变成这篇笔记的子页面'
-                : '拖到左侧某个文件夹上可以指定位置；不然各是一篇笔记'
+              ? target.kind === 'note' || target.folderId
+                ? `放进「${target.label}」`
+                : '放进未归类'
+              : routeNoteId !== null
+                ? '.md 会变成这篇笔记的子笔记'
+                : '拖到左侧某个文件夹或笔记上可以指定位置；不然各是一篇笔记'
           }}
         </p>
       </div>
@@ -232,7 +237,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--overlay-bg);
   pointer-events: none;
 }
 

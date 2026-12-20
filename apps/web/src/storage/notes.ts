@@ -20,12 +20,14 @@
 
 import {
   NOTE_LIMITS,
+  type ConflictSnapshotDTO,
   type FolderDTO,
   type NoteDTO,
   type NoteListResult,
   type NoteSummaryDTO,
 } from '@donote/shared';
-import { getStorage, StorageError, type DirEntry } from '@/services/storage';
+import type { StoredConflictSnapshot } from '@/services/cache/cached-adapter';
+import { getStorage, StorageError, type DirEntry, type StorageAdapter } from '@/services/storage';
 import {
   assetsDirName,
   getAssetsDirPath,
@@ -40,6 +42,46 @@ import { sanitizeTitle as sanitize } from '@/utils/note-title';
 
 /** 视图层一直用的是这个名字，这里保持导出，避免无谓的改动面 */
 export { StorageError as DavError };
+export type { ConflictSnapshotDTO } from '@donote/shared';
+
+/** 同步状态（数据层给 UI 的只读快照；无缓存层/浏览器时全 0） */
+export interface SyncStatus {
+  /** 待补发的出站结构操作 + 待推正文篇数 */
+  pending: number;
+  /** 后台是否正在 drain */
+  draining: boolean;
+  /** 最近一次成功同步时刻（ms，0 = 本次还没成功过） */
+  lastSyncedAt: number;
+}
+
+interface CacheExtras {
+  conflictSnapshots?: (noteRel?: string) => Promise<StoredConflictSnapshot[]>;
+  conflictSnapshot?: (id: string) => Promise<StoredConflictSnapshot | null>;
+  removeConflictSnapshot?: (id: string) => Promise<boolean>;
+  syncStatus?: () => Promise<SyncStatus>;
+  retrySync?: () => Promise<void>;
+  bumpData?: () => void;
+  hasCopy?: (rel: string) => boolean;
+}
+
+function cacheExtras(): (StorageAdapter & CacheExtras) | null {
+  const storage = getStorage() as StorageAdapter & CacheExtras;
+  return typeof storage.conflictSnapshots === 'function' || typeof storage.syncStatus === 'function'
+    ? storage
+    : null;
+}
+
+function snapshotToDTO(snap: StoredConflictSnapshot): ConflictSnapshotDTO {
+  const parsed = parseNote(snap.raw, baseName(snap.rel), snap.created_at);
+  return {
+    id: snap.id,
+    note_id: encodeId(snap.rel),
+    note_title: titleOf(snap.rel),
+    created_at: snap.created_at,
+    title: parsed.title,
+    content: parsed.body,
+  };
+}
 
 /* ------------------------------ 路径工具 ------------------------------ */
 
@@ -175,6 +217,10 @@ interface Tree {
   dirs: DirEntry[];
   /** 目录路径 → 该目录里的 index.md 条目。**有值即「这个目录是一个页面」** */
   pages: Map<string, DirEntry>;
+  /** 页面目录路径 → 其直系子笔记数（普通笔记 + 子页面）；walkTree 末尾一遍算出，零额外请求 */
+  childNoteCount: Map<string, number>;
+  /** 页面目录路径 → 其直系纯文件夹数 */
+  childFolderCount: Map<string, number>;
 }
 
 /** 全部「笔记条目」，含页面（页面的条目就是它目录里的 index.md） */
@@ -192,7 +238,13 @@ const MAX_DEPTH = 8;
  * 这里的 4 只是同时把 4 个任务排进闸门队列，省掉「等一个、再排下一个」的空转。
  */
 async function walkTree(): Promise<Tree> {
-  const acc: Tree = { notes: [], dirs: [], pages: new Map() };
+  const acc: Tree = {
+    notes: [],
+    dirs: [],
+    pages: new Map(),
+    childNoteCount: new Map(),
+    childFolderCount: new Map(),
+  };
   let frontier: { rel: string; depth: number }[] = [{ rel: '', depth: 0 }];
   let visited = 0;
 
@@ -236,7 +288,43 @@ async function walkTree(): Promise<Tree> {
 
     frontier = frontier.concat(next);
   }
+
+  // 派生每个页面笔记的直系子笔记 / 子文件夹数（仅遍历这棵树，不发请求）
+  for (const dir of acc.pages.keys()) {
+    acc.childNoteCount.set(dir, 0);
+    acc.childFolderCount.set(dir, 0);
+  }
+  for (const note of acc.notes) {
+    const ownerDir = parentOf(note.path);
+    if (!acc.pages.has(ownerDir)) continue;
+    acc.childNoteCount.set(ownerDir, (acc.childNoteCount.get(ownerDir) ?? 0) + 1);
+  }
+  for (const dirRel of acc.pages.keys()) {
+    if (!dirRel) continue;
+    const ownerDir = parentOf(dirRel);
+    if (!acc.pages.has(ownerDir)) continue;
+    acc.childNoteCount.set(ownerDir, (acc.childNoteCount.get(ownerDir) ?? 0) + 1);
+  }
+  for (const dir of acc.dirs) {
+    if (acc.pages.has(dir.path)) continue;
+    const ownerDir = parentOf(dir.path);
+    if (!acc.pages.has(ownerDir)) continue;
+    acc.childFolderCount.set(ownerDir, (acc.childFolderCount.get(ownerDir) ?? 0) + 1);
+  }
   return acc;
+}
+
+/**
+ * 层级上的直接父笔记 id：
+ * 页面笔记取自己目录的上一级；普通笔记 / 文件夹取所在目录；若该目录本身是某页面笔记的目录，
+ * 它的主人就是父笔记；否则 null（根或普通文件夹下）。
+ */
+function parentNoteIdOf(data: Tree, rel: string): string | null {
+  const pageDir = pageDirOf(rel);
+  const parentDir = pageDir !== null ? parentOf(pageDir) : parentOf(rel);
+  if (!parentDir) return null;
+  const owner = data.pages.get(parentDir);
+  return owner ? encodeId(owner.path) : null;
 }
 
 /** 一次页面加载会同时要列表和文件夹，这里合并成一次遍历 */
@@ -342,15 +430,59 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
   return out;
 }
 
-/** 后台补齐摘要。返回本次真正读回了几篇，供视图决定要不要刷一次列表 */
+/**
+ * 后台补齐摘要（也是搜索正文缓存的底层）：返回本次真正读回了几篇，供视图决定要不要刷一次列表。
+ *
+ * 候选三路并集：摘要缓存缺 / mtime 变了 / 有缓存层的笔记正文副本还没下载。
+ * 后者让搜索的「冷缓存补齐」不用另写一套下载逻辑：preferCache 未命中时会 GET 并落盘。
+ */
+/**
+ * 同一时刻只跑一批摘要补齐：首页 / 侧栏 tags / 搜索并发触发时共用这次读取结果，
+ * 不把同一批冷正文重复 GET 一遍（慢网下会互相排队，所有人一起等很久且都没结果）。
+ */
+let hydrateInFlight: Promise<number> | null = null;
+
 export async function hydrateExcerpts(limit = HYDRATE_BATCH): Promise<number> {
+  if (hydrateInFlight) return hydrateInFlight;
+  let tracked!: Promise<number>;
+  tracked = hydrateExcerptsNow(limit).finally(() => {
+    if (hydrateInFlight === tracked) hydrateInFlight = null;
+  });
+  hydrateInFlight = tracked;
+  return tracked;
+}
+
+async function hydrateExcerptsNow(limit: number): Promise<number> {
+  // 遍历结果可能已经过期（期间用户删了 / 搬走了笔记）：写完每一项前确认该条目仍是当前有效条目
+  // （路径 + mtime 未变），旧快照里的路径不再往摘要缓存 / 搜索正文缓存里写
+  const gen = treeGen;
   const data = await tree();
   const filled = cache();
+  const storage = getStorage() as StorageAdapter & {
+    hasCopy?: (rel: string) => boolean;
+    hasEntry?: (rel: string, mtime: number) => boolean;
+  };
+  const hasCopy =
+    typeof storage.hasCopy === 'function' ? (rel: string): boolean => storage.hasCopy!.call(storage, rel) : null;
   const pending = allEntries(data)
-    .filter((entry) => !filled[entry.path] || filled[entry.path].m !== entry.mtime)
+    .filter((entry) => {
+      const row = filled[entry.path];
+      if (!row || row.m !== entry.mtime) return true;
+      return hasCopy ? !hasCopy(entry.path) : false;
+    })
     .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))
     .slice(0, limit);
   if (!pending.length) return 0;
+
+  /**
+   * 代数没变直接放行；变了（例如本批 bumpData 触发的界面刷新只是作废了遍历缓存）时，
+   * 优先用缓存层的轻量索引核对这一条是否仍在且 mtime 未变，避免为了校验再走一遍目录树。
+   */
+  const stillValid = (path: string, m: number): boolean => {
+    if (gen === treeGen) return true;
+    if (typeof storage.hasEntry === 'function') return storage.hasEntry.call(storage, path, m);
+    return false;
+  };
 
   let done = 0;
   await mapLimited(pending, 2, async (entry) => {
@@ -359,16 +491,22 @@ export async function hydrateExcerpts(limit = HYDRATE_BATCH): Promise<number> {
        * 本地有副本就直接拿副本来算摘要 —— 这一步只是**给列表补显示**，不该为了它
        * 把整库的正文重新 GET 一遍（97 篇就是 97 次请求、几十次排队）。副本过期由
        * 缓存层自己的后台校验负责换新，换完会通知列表重取。
+       * 搜索补齐（hydrateSearchBodies）依赖的就是：副本没有时 preferCache 会 GET 一次并落盘。
        */
       const raw = await readOrNull(entry.path, true);
       if (raw === null) return;
-      const parsed = parseNote(raw, entry.name, entry.mtime ?? 0);
+      const m = entry.mtime ?? 0;
+      if (!stillValid(entry.path, m)) return;
+      const parsed = parseNote(raw, entry.name, m);
       filled[entry.path] = {
-        m: entry.mtime ?? 0,
+        m,
         e: excerptOf(parsed.body),
         t: parsed.tags,
         l: wikilinksIn(parsed.body),
       };
+      // 搜索正文缓存顺手填好，本轮后续搜索不用再回头读缓存
+      const plain = searchText(raw);
+      bodyTexts.set(entry.path, { m, plain, lower: plain.toLowerCase() });
       done++;
     } catch {
       // 单篇读失败不该拖垮整次补齐
@@ -485,7 +623,7 @@ function folderLabel(dir: string): string {
   return dir ? dir.split('/').join(' / ') : '';
 }
 
-function summaryOf(entry: DirEntry): NoteSummaryDTO {
+function summaryOf(entry: DirEntry, data: Tree): NoteSummaryDTO {
   const folder = parentOf(entry.path);
   return {
     id: encodeId(entry.path),
@@ -497,6 +635,9 @@ function summaryOf(entry: DirEntry): NoteSummaryDTO {
     deleted_at: null,
     tags: cachedTags(entry),
     path_label: folderLabel(folder),
+    parent_note_id: parentNoteIdOf(data, entry.path),
+    child_note_count: 0,
+    child_folder_count: 0,
   };
 }
 
@@ -505,7 +646,7 @@ function summaryOf(entry: DirEntry): NoteSummaryDTO {
  * id 与普通笔记同一套（路径 base64url），folder_id 是页面的**父目录** ——
  * 于是页面在侧栏里与同级条目并列，`/notes/:id` 也不用新增路由。
  */
-function pageSummaryOf(dirRel: string, entry: DirEntry): NoteSummaryDTO {
+function pageSummaryOf(dirRel: string, entry: DirEntry, data: Tree): NoteSummaryDTO {
   const parent = parentOf(dirRel);
   return {
     id: encodeId(entry.path),
@@ -517,6 +658,9 @@ function pageSummaryOf(dirRel: string, entry: DirEntry): NoteSummaryDTO {
     deleted_at: null,
     tags: cachedTags(entry),
     path_label: folderLabel(parent),
+    parent_note_id: parentNoteIdOf(data, entry.path),
+    child_note_count: data.childNoteCount.get(dirRel) ?? 0,
+    child_folder_count: data.childFolderCount.get(dirRel) ?? 0,
   };
 }
 
@@ -773,6 +917,396 @@ async function listTrash(): Promise<NoteSummaryDTO[]> {
   return rows.filter((row): row is NoteSummaryDTO => row !== null);
 }
 
+function isNotFoundError(error: unknown): boolean {
+  return error instanceof StorageError && (error.code === 'not_found' || error.status === 404);
+}
+
+/**
+ * 普通笔记首次获得子项前的「旁侧同名目录」预检。
+ * 保守策略：`dir/X/` 已存在（无论纯文件夹还是已是页面目录）都不合并、不覆盖，直接报可读错误。
+ * 在线时问一次云端确认（本地索引可能还没列过那一层）；离线时只看本地已知，冲突由后续升级 op 兜底。
+ */
+async function noteContainerTaken(dir: string): Promise<boolean> {
+  const storage = getStorage();
+  const localExists = (storage as StorageAdapter & { localExists?: (p: string) => boolean }).localExists;
+  if (dir && typeof localExists === 'function') {
+    if (localExists.call(storage, dir)) return true;
+    const isOffline = (storage as StorageAdapter & { isOffline?: () => boolean }).isOffline;
+    if (typeof isOffline === 'function' && isOffline.call(storage)) return false;
+  }
+  try {
+    await storage.stat(dir);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    if (
+      error instanceof StorageError &&
+      (error.code === 'unreachable' ||
+        error.code === 'rate_limited' ||
+        error.status === 0 ||
+        error.status === 503 ||
+        error.status === 429)
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** 摘要缓存按 rel 建键：升级后把旧键的摘要 / 标签 / 出链挪到新键，列表不闪空行 */
+function migrateExcerptKey(fromRel: string, toRel: string): void {
+  const all = cache();
+  if (!(fromRel in all)) return;
+  if (!(toRel in all)) all[toRel] = all[fromRel];
+  delete all[fromRel];
+  persistCache();
+}
+
+/** 删除 / 搬走后清掉旧路径及其子树的摘要缓存，避免旧键残留或被延迟补齐写回 */
+function dropExcerptPrefix(prefix: string): void {
+  if (!prefix) return;
+  const all = cache();
+  const head = `${prefix}/`;
+  let changed = false;
+  for (const key of Object.keys(all)) {
+    if (key === prefix || key.startsWith(head)) {
+      delete all[key];
+      changed = true;
+    }
+  }
+  if (changed) persistCache();
+}
+
+interface EnsureContainerResult {
+  /** 升级后的页面文件相对路径（dir/X/index.md） */
+  pageRel: string;
+  /** 页面所在目录（dir/X） */
+  pageDir: string;
+  /** 页面笔记 id（路径 base64url） */
+  id: string;
+  upgraded: boolean;
+}
+
+/**
+ * 直连存储（本地目录模式 / 裸 WebDAV）的同步升级：多步执行，失败尽量逆序回滚。
+ * 保持原始字节直到最后一步改写正文，任何一步抛错都不留半升级状态。
+ */
+async function upgradeNoteDirect(
+  storage: StorageAdapter,
+  rel: string,
+  pageRel: string,
+  assetsFrom: string,
+  assetsTo: string,
+  rewrittenBody: string | undefined,
+): Promise<void> {
+  const dir = parentOf(pageRel);
+  let noteMoved = false;
+  let assetsMoved = false;
+  try {
+    if (dir) await storage.ensureDir(dir);
+    await storage.move(rel, pageRel);
+    noteMoved = true;
+    if (assetsFrom !== assetsTo) {
+      try {
+        await storage.move(assetsFrom, assetsTo);
+        assetsMoved = true;
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+      }
+    }
+    if (rewrittenBody !== undefined) await storage.write(pageRel, rewrittenBody);
+  } catch (error) {
+    if (assetsMoved) {
+      try {
+        await storage.move(assetsTo, assetsFrom);
+      } catch {
+        /* 回滚尽力而为，不掩盖原始错误 */
+      }
+    }
+    if (noteMoved) {
+      try {
+        await storage.move(pageRel, rel);
+      } catch {
+        /* 同上 */
+      }
+    }
+    // 新建的空容器目录不主动删：并发下无法确认它是本次建出来的，留空壳无害，误删会伤人
+    throw error;
+  }
+}
+
+/**
+ * 方案 A：任意笔记都可以有子项。普通单文件笔记首次需要挂子项时，静默升级为
+ * 现有页面形态 `dir/X/index.md`（附件 `dir/X.assets → dir/X/index.assets`；
+ * 正文只在真的引用了附件目录时改写相对路径）；已是页面形态则直接复用。
+ *
+ * 冲突策略保守：`dir/X/` 已存在（纯文件夹或已有页面）→ 抛可读 conflict，原状零改动。
+ */
+async function ensureNoteContainer(noteId: string): Promise<EnsureContainerResult> {
+  const rel = decodeId(noteId);
+  const existingDir = pageDirOf(rel);
+  if (existingDir !== null) {
+    return { pageRel: rel, pageDir: existingDir, id: encodeId(rel), upgraded: false };
+  }
+  if (!rel.toLowerCase().endsWith('.md')) {
+    throw new StorageError('other', '这篇笔记暂时不能嵌套子项', 400);
+  }
+
+  const parent = parentOf(rel);
+  const stem = baseName(rel);
+  if (!stem) throw new StorageError('other', '笔记路径不合法', 400);
+  const pageDir = parent ? `${parent}/${stem}` : stem;
+  const pageRel = `${pageDir}/index.md`;
+
+  if (await noteContainerTaken(pageDir)) {
+    throw new StorageError(
+      'conflict',
+      '旁边已有同名文件夹或同名页面，先把其中一个改名再试',
+      409,
+    );
+  }
+
+  const storage = getStorage();
+  const raw = await readOrNull(rel, true);
+  if (raw === null) throw new StorageError('not_found', '笔记不存在', 404);
+  const parsed = parseNote(raw, stem, Date.now());
+
+  // 只有正文确实引用了旧附件目录时才需要改写并写回；没有任何附件引用时保持正文与字节原样
+  const oldAssetsName = assetsDirName(rel);
+  const newAssetsName = assetsDirName(pageRel);
+  const rewrittenBody = rewriteAssetRefs(parsed.body, oldAssetsName, newAssetsName);
+  const needRewrite = rewrittenBody !== parsed.body;
+  let rewrittenRaw: string | undefined;
+  if (needRewrite) {
+    const meta: NoteMeta = {
+      id: parsed.id,
+      title: parsed.title,
+      created: parsed.created,
+      updated: parsed.updated,
+      tags: parsed.tags,
+      deleted_from: parsed.deleted_from,
+      deleted_at: parsed.deleted_at,
+    };
+    rewrittenRaw = serializeNote(meta, rewrittenBody);
+  }
+
+  const assetsFrom = getAssetsDirPath(rel);
+  const assetsTo = getAssetsDirPath(pageRel);
+  const upgrader = storage as StorageAdapter & {
+    upgradeNote?: (plan: {
+      from: string;
+      to: string;
+      assetsFrom: string;
+      assetsTo: string;
+      body?: string;
+    }) => Promise<void>;
+  };
+  if (typeof upgrader.upgradeNote === 'function') {
+    await upgrader.upgradeNote({
+      from: rel,
+      to: pageRel,
+      assetsFrom,
+      assetsTo,
+      body: rewrittenRaw,
+    });
+  } else {
+    await upgradeNoteDirect(storage, rel, pageRel, assetsFrom, assetsTo, rewrittenRaw);
+  }
+
+  migrateExcerptKey(rel, pageRel);
+  invalidateTree();
+  return { pageRel, pageDir, id: encodeId(pageRel), upgraded: true };
+}
+
+export interface ChildParentResult {
+  id: string;
+  upgraded: boolean;
+}
+
+export interface CreateChildResult {
+  note: NoteDTO;
+  parent: ChildParentResult;
+}
+
+export interface CreateChildFolderResult {
+  folder: FolderDTO;
+  parent: ChildParentResult;
+}
+
+export interface NoteChildrenResult {
+  folders: FolderDTO[];
+  notes: NoteSummaryDTO[];
+}
+
+export interface MoveIntoNoteResult {
+  parent: ChildParentResult;
+  /** 移动后源笔记的新 id（幂等 no-op 时与原 id 相同） */
+  noteId: string;
+}
+
+export interface MoveFolderIntoNoteResult {
+  parent: ChildParentResult;
+  /** 移动后的文件夹 DTO（id 反映新路径） */
+  folder: FolderDTO;
+}
+
+/** 某个路径是否存在（本地索引优先；离线未知时向存储确认；not_found → false，其它错误照抛） */
+async function entityExists(rel: string): Promise<boolean> {
+  const storage = getStorage();
+  const localExists = (storage as StorageAdapter & { localExists?: (p: string) => boolean }).localExists;
+  if (typeof localExists === 'function' && localExists.call(storage, rel)) return true;
+  try {
+    await storage.stat(rel);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw error;
+  }
+}
+
+/** 目录整体搬移后，把摘要缓存里该目录下所有笔记的键从旧前缀迁到新前缀 */
+function migrateExcerptPrefix(fromDir: string, toDir: string): void {
+  if (!fromDir || fromDir === toDir) return;
+  const all = cache();
+  const prefix = `${fromDir}/`;
+  let moved = false;
+  for (const rel of Object.keys(all)) {
+    if (rel !== fromDir && !rel.startsWith(prefix)) continue;
+    const next = toDir + rel.slice(fromDir.length);
+    if (!(next in all)) all[next] = all[rel];
+    delete all[rel];
+    moved = true;
+  }
+  if (moved) persistCache();
+}
+
+/** 存储是否带本地先改 + 复合升级出站（CachedStorage）；直连（本地目录 / 裸 WebDAV）才做同步回滚 */
+function hasDeferredUpgrade(storage: StorageAdapter): boolean {
+  return typeof (storage as StorageAdapter & { upgradeNote?: unknown }).upgradeNote === 'function';
+}
+
+/**
+ * 直连存储下：moveIntoNote 先把目标普通笔记升级成了页面，随后源移动失败时把目标回滚回原单文件形态。
+ * 尽力而为；仅当源已留在原位时调用，避免源已在目标目录里时把目标拆成两位。
+ */
+async function rollbackDirectUpgrade(originalNoteId: string, pageRel: string): Promise<void> {
+  const storage = getStorage();
+  const originalRel = decodeId(originalNoteId);
+  try {
+    const raw = await readOrNull(pageRel, true);
+    await storage.move(pageRel, originalRel);
+    const assetsTo = getAssetsDirPath(pageRel);
+    const assetsFrom = getAssetsDirPath(originalRel);
+    if (assetsTo !== assetsFrom) {
+      try {
+        await storage.move(assetsTo, assetsFrom);
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+      }
+    }
+    if (raw !== null) {
+      const parsed = parseNote(raw, baseName(originalRel), Date.now());
+      const restoredBody = rewriteAssetRefs(parsed.body, assetsDirName(pageRel), assetsDirName(originalRel));
+      if (restoredBody !== parsed.body) {
+        const meta: NoteMeta = {
+          id: parsed.id,
+          title: parsed.title,
+          created: parsed.created,
+          updated: parsed.updated,
+          tags: parsed.tags,
+          deleted_from: parsed.deleted_from,
+          deleted_at: parsed.deleted_at,
+        };
+        await storage.write(originalRel, serializeNote(meta, restoredBody));
+      }
+    }
+    migrateExcerptKey(pageRel, originalRel);
+    // 恢复到单文件后，新建的容器目录若已空就顺手删掉，避免下次再移入时被「已有同名目录」拦住
+    const pageDir = parentOf(pageRel);
+    if (pageDir) {
+      try {
+        const leftover = await storage.list(pageDir);
+        if (leftover.length === 0) await storage.delete(pageDir);
+      } catch {
+        /* 尽力而为 */
+      }
+    }
+    invalidateTree();
+  } catch {
+    // 回滚尽力而为，不掩盖原始错误
+  }
+}
+
+/** 从当前目录树给单个目录拼 FolderDTO（移动/幂等返回用，字段口径与 foldersApi.list 一致） */
+function folderDtoOfPath(data: Tree, dirPath: string): FolderDTO {
+  const entry = data.dirs.find((dir) => dir.path === dirPath);
+  let noteCount = 0;
+  for (const note of data.notes) {
+    if (parentOf(note.path) === dirPath) noteCount += 1;
+  }
+  const parent = parentOf(dirPath);
+  const page = data.pages.get(dirPath);
+  const mtime = entry?.mtime || Date.now();
+  return {
+    id: encodeId(dirPath),
+    parent_id: parent ? encodeId(parent) : null,
+    name: lastSegment(dirPath),
+    created_at: mtime,
+    updated_at: mtime,
+    note_count: noteCount,
+    page_id: page ? encodeId(page.path) : null,
+    parent_note_id: parentNoteIdOf(data, dirPath),
+  };
+}
+
+/** 某目录下直系笔记数（普通笔记 + 作为页面的子目录），与统一后的「子笔记」口径一致 */
+function childNoteCountOf(data: Tree, dir: string): number {
+  let count = 0;
+  for (const note of data.notes) {
+    if (parentOf(note.path) === dir) count += 1;
+  }
+  for (const dirRel of data.pages.keys()) {
+    if (dirRel && parentOf(dirRel) === dir) count += 1;
+  }
+  return count;
+}
+
+/**
+ * 解析搜索框里的筛法：`tag:xxx`（可多个，全部满足）、`in:xxx`（文件夹名/路径片段，可多个）。
+ * 其余文字仍按原来的整串关键词交给标题 / 正文 / 摘要匹配（保持旧行为）。
+ */
+function parseSearchQuery(raw: string | undefined): { keyword: string; tags: string[]; inTerms: string[] } {
+  const tags: string[] = [];
+  const inTerms: string[] = [];
+  if (!raw) return { keyword: '', tags, inTerms };
+  let text = raw;
+  text = text.replace(/(^|\s)tag:(?:"([^"]*)"|(\S+))/gi, (_m, lead: string, quoted?: string, bare?: string) => {
+    const value = (quoted ?? bare ?? '').trim();
+    if (value) tags.push(value);
+    return lead;
+  });
+  text = text.replace(/(^|\s)in:(?:"([^"]*)"|(\S+))/gi, (_m, lead: string, quoted?: string, bare?: string) => {
+    const value = (quoted ?? bare ?? '').trim();
+    if (value) inTerms.push(value);
+    return lead;
+  });
+  const keyword = text.trim().replace(/\s+/g, ' ').toLowerCase();
+  return { keyword, tags, inTerms };
+}
+
+function matchesIn(term: string, row: NoteSummaryDTO): boolean {
+  const raw = term.trim().toLowerCase();
+  if (!raw) return true;
+  if (raw === 'root' || raw === '未归类' || raw === '/') return row.folder_id === null;
+  const rel = row.folder_id ? decodeId(row.folder_id).toLowerCase() : '';
+  const norm = raw.replace(/\s*\/\s*/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!norm) return true;
+  if (rel === norm || rel.startsWith(`${norm}/`)) return true;
+  if (rel.split('/').includes(norm)) return true;
+  if (row.path_label.toLowerCase().replace(/\s*\/\s*/g, '/').includes(norm)) return true;
+  return false;
+}
+
 export const notesApi = {
   async list(query: NoteListQuery = {}): Promise<NoteListResult> {
     const limit = query.limit ?? NOTE_LIMITS.defaultPageSize;
@@ -786,8 +1320,8 @@ export const notesApi = {
       // 页面（有 index.md 的目录）本身就是一篇笔记，跟普通笔记进同一个列表 ——
       // 列表页、搜索、文件夹详情都要能看到它
       rows = [
-        ...data.notes.map(summaryOf),
-        ...[...data.pages].map(([dirRel, entry]) => pageSummaryOf(dirRel, entry)),
+        ...data.notes.map((entry) => summaryOf(entry, data)),
+        ...[...data.pages].map(([dirRel, entry]) => pageSummaryOf(dirRel, entry, data)),
       ];
 
       if (query.folder_id) {
@@ -802,11 +1336,14 @@ export const notesApi = {
     // 乐观删除：已经点了删除、后台还在处理的条目先不露面
     rows = rows.filter((row) => !isRemoving(decodeId(row.id)));
 
-    const tag = query.tag?.trim();
-    if (tag) rows = rows.filter((row) => row.tags.includes(tag));
+    const parsedQuery = parseSearchQuery(query.q);
+    const tagTerms = [...parsedQuery.tags];
+    const explicitTag = query.tag?.trim();
+    if (explicitTag) tagTerms.push(explicitTag);
+    for (const tag of tagTerms) rows = rows.filter((row) => row.tags.includes(tag));
+    for (const term of parsedQuery.inTerms) rows = rows.filter((row) => matchesIn(term, row));
 
-    const keyword = query.q?.trim().toLowerCase();
-    if (keyword) rows = await searchRows(rows, keyword);
+    if (parsedQuery.keyword) rows = await searchRows(rows, parsedQuery.keyword);
 
     rows.sort((a, b) => b.updated_at - a.updated_at);
 
@@ -833,6 +1370,230 @@ export const notesApi = {
     await getStorage().write(rel, serializeNote(meta, body));
     invalidateTree();
     return { note: noteOf(rel, meta, body) };
+  },
+
+  /**
+   * 新建子笔记（方案 A）：父笔记是普通单文件时先静默升级为页面形态，
+   * 子笔记落到父笔记自己的页面目录下（不会再建到父笔记同级的兄弟位置）。
+   * 返回 parent.id 可能已变化（upgraded=true），调用方需要同步当前打开的父笔记路由/状态。
+   */
+  async createChild(
+    noteId: string,
+    input: { title?: string; content?: string } = {},
+  ): Promise<CreateChildResult> {
+    const parent = await ensureNoteContainer(noteId);
+    const title = input.title?.trim() || '未命名';
+    const rel = await uniqueRel(parent.pageDir, sanitize(title), '.md');
+    const now = Date.now();
+    const meta: NoteMeta = { id: newNoteId(), title: titleOf(rel), created: now, updated: now, tags: [] };
+    const body = input.content ?? '';
+    await getStorage().write(rel, serializeNote(meta, body));
+    invalidateTree();
+    return {
+      note: noteOf(rel, meta, body),
+      parent: { id: parent.id, upgraded: parent.upgraded },
+    };
+  },
+
+  /** 在笔记下新建子文件夹（必要时先静默升级父笔记为页面形态） */
+  async createChildFolder(
+    noteId: string,
+    input: { name: string },
+  ): Promise<CreateChildFolderResult> {
+    const parent = await ensureNoteContainer(noteId);
+    const rel = await uniqueRel(parent.pageDir, sanitize(input.name), '');
+    await getStorage().mkdir(rel);
+    invalidateTree();
+    const now = Date.now();
+    const folder: FolderDTO = {
+      id: encodeId(rel),
+      parent_id: encodeId(parent.pageDir),
+      name: lastSegment(rel),
+      created_at: now,
+      updated_at: now,
+      note_count: 0,
+      page_id: null,
+      parent_note_id: parent.id,
+    };
+    return { folder, parent: { id: parent.id, upgraded: parent.upgraded } };
+  },
+
+  /**
+   * 列某篇笔记的直系子项：页面形态笔记 → 其页面目录下的子文件夹 + 子笔记（含子页面）；
+   * 普通单文件笔记没有自己的容器 → 空表（不再把同级兄弟误当子项）。
+   * 不返回该笔记自己的 index.md。
+   */
+  async listChildren(noteId: string): Promise<NoteChildrenResult> {
+    const rel = decodeId(noteId);
+    const pageDir = pageDirOf(rel);
+    if (pageDir === null) return { folders: [], notes: [] };
+    const data = await tree();
+    const folders: FolderDTO[] = [];
+    const notes: NoteSummaryDTO[] = [];
+
+    for (const dir of data.dirs) {
+      if (parentOf(dir.path) !== pageDir || data.pages.has(dir.path) || isRemoving(dir.path)) continue;
+      folders.push({
+        id: encodeId(dir.path),
+        parent_id: encodeId(pageDir),
+        name: dir.name,
+        created_at: dir.mtime ?? 0,
+        updated_at: dir.mtime ?? 0,
+        note_count: childNoteCountOf(data, dir.path),
+        page_id: null,
+        parent_note_id: encodeId(rel),
+      });
+    }
+    for (const entry of data.notes) {
+      if (parentOf(entry.path) !== pageDir || isRemoving(entry.path)) continue;
+      notes.push(summaryOf(entry, data));
+    }
+    for (const [dirRel, entry] of data.pages) {
+      if (dirRel === pageDir || parentOf(dirRel) !== pageDir || isRemoving(entry.path)) continue;
+      notes.push(pageSummaryOf(dirRel, entry, data));
+    }
+
+    folders.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    notes.sort((a, b) => b.updated_at - a.updated_at);
+    return { folders, notes };
+  },
+
+  /**
+   * 把已有笔记移入另一篇笔记下（方案 A）。
+   *
+   * - 目标笔记是普通单文件时先静默升级为页面形态（`parent.id` 会变，`parent.upgraded=true`）；
+   * - 源是普通 `.md`：连同附件目录移入目标页面目录；源是旧页面 `X/index.md`：整目录一起搬
+   *   （index.md / 子笔记 / 子文件夹 / index.assets）；
+   * - 重名走 `uniqueRel` 自动补后缀；标题未变时不重写正文/不改 created/updated；
+   * - 禁止移入自己或自己的子孙：在升级目标之前先校验，失败零改动；
+   * - 已在目标页面目录下（同一位置）按幂等 no-op 返回原 noteId。
+   */
+  async moveIntoNote(noteId: string, targetNoteId: string): Promise<MoveIntoNoteResult> {
+    const sourceRel = decodeId(noteId);
+    const targetRel = decodeId(targetNoteId);
+    if (!sourceRel || !sourceRel.toLowerCase().endsWith('.md')) {
+      throw new StorageError('other', '要移动的不是笔记', 400);
+    }
+    if (!targetRel || !targetRel.toLowerCase().endsWith('.md')) {
+      throw new StorageError('other', '目标不是笔记', 400);
+    }
+    const sourceDir = pageDirOf(sourceRel);
+    if (sourceRel === targetRel || (sourceDir !== null && targetRel.startsWith(`${sourceDir}/`))) {
+      throw new StorageError('other', '不能把笔记移入它自己或它的子笔记', 400);
+    }
+
+    const storage = getStorage();
+    const deferred = hasDeferredUpgrade(storage);
+    if (!(await entityExists(sourceRel))) throw new StorageError('not_found', '笔记不存在', 404);
+    if (!(await entityExists(targetRel))) throw new StorageError('not_found', '目标笔记不存在', 404);
+
+    const parent = await ensureNoteContainer(targetNoteId);
+
+    // 幂等：源已经直系挂在目标笔记的页面目录下（普通笔记或页面笔记）
+    const currentContainer = sourceDir !== null ? parentOf(sourceDir) : parentOf(sourceRel);
+    if (currentContainer === parent.pageDir) {
+      return { parent: { id: parent.id, upgraded: parent.upgraded }, noteId };
+    }
+
+    let newRel: string;
+    let targetDir = '';
+    let oldTitle: string;
+    let newTitle: string;
+    if (sourceDir !== null) {
+      oldTitle = lastSegment(sourceDir);
+      const wantedDir = await uniqueRel(parent.pageDir, sanitize(oldTitle), '', undefined, true);
+      newRel = `${wantedDir}/index.md`;
+      targetDir = wantedDir;
+      newTitle = lastSegment(wantedDir);
+    } else {
+      oldTitle = baseName(sourceRel);
+      newRel = await uniqueRel(parent.pageDir, sanitize(oldTitle), '.md');
+      newTitle = baseName(newRel);
+    }
+    const titleChanged = newTitle !== oldTitle;
+    const rawBefore = titleChanged ? await readOrNull(sourceRel, true) : null;
+
+    let noteMoved = false;
+    let assetsMoved = false;
+    try {
+      if (sourceDir !== null) {
+        // 页面笔记：整目录 MOVE（子笔记、子文件夹、index.assets 一起走）
+        await storage.move(sourceDir, targetDir);
+        noteMoved = true;
+        if (titleChanged && rawBefore !== null) {
+          const parsed = parseNote(rawBefore, oldTitle, Date.now());
+          const meta: NoteMeta = {
+            id: parsed.id,
+            title: newTitle,
+            created: parsed.created,
+            updated: parsed.updated,
+            tags: parsed.tags,
+            deleted_from: parsed.deleted_from,
+            deleted_at: parsed.deleted_at,
+          };
+          await storage.write(newRel, serializeNote(meta, parsed.body));
+        }
+      } else {
+        await storage.move(sourceRel, newRel);
+        noteMoved = true;
+        const fromAssets = getAssetsDirPath(sourceRel);
+        const toAssets = getAssetsDirPath(newRel);
+        if (fromAssets !== toAssets) {
+          await moveAssets(fromAssets, toAssets);
+          assetsMoved = true;
+        }
+        if (titleChanged && rawBefore !== null) {
+          const parsed = parseNote(rawBefore, oldTitle, Date.now());
+          const body = rewriteAssetRefs(parsed.body, assetsDirName(sourceRel), assetsDirName(newRel));
+          const meta: NoteMeta = {
+            id: parsed.id,
+            title: newTitle,
+            created: parsed.created,
+            updated: parsed.updated,
+            tags: parsed.tags,
+            deleted_from: parsed.deleted_from,
+            deleted_at: parsed.deleted_at,
+          };
+          await storage.write(newRel, serializeNote(meta, body));
+        }
+      }
+    } catch (error) {
+      if (!deferred) {
+        // 本地目录 / 裸 WebDAV 同步链路：尽力把源搬回原位，并回滚本次对目标的升级
+        if (noteMoved) {
+          try {
+            if (sourceDir !== null) {
+              await storage.move(targetDir, sourceDir);
+            } else {
+              if (assetsMoved) {
+                try {
+                  await moveAssets(getAssetsDirPath(newRel), getAssetsDirPath(sourceRel));
+                } catch {
+                  /* 回滚尽力而为 */
+                }
+              }
+              await storage.move(newRel, sourceRel);
+            }
+          } catch {
+            /* 同上 */
+          }
+        }
+        if (parent.upgraded && (await entityExists(sourceRel).catch(() => false))) {
+          await rollbackDirectUpgrade(targetNoteId, parent.pageRel);
+        }
+      }
+      throw error;
+    }
+
+    if (sourceDir !== null) migrateExcerptPrefix(sourceDir, targetDir);
+    else migrateExcerptKey(sourceRel, newRel);
+    invalidateTree();
+    if (titleChanged) void propagateRename(oldTitle, newTitle);
+
+    return {
+      parent: { id: parent.id, upgraded: parent.upgraded },
+      noteId: encodeId(newRel),
+    };
   },
 
   /**
@@ -890,6 +1651,17 @@ export const notesApi = {
   },
 
   /**
+   * 丢弃刚新建、用户还没动过的草稿（默认标题 + 空正文）退出时用：
+   * 不保存、不进回收站，直接从本地与云端删掉。新建页面整目录删（只有 index.md）。
+   */
+  async discardDraft(id: string): Promise<void> {
+    const rel = decodeId(id);
+    const pageDir = pageDirOf(rel);
+    await getStorage().delete(pageDir !== null ? pageDir : rel);
+    invalidateTree();
+  },
+
+  /**
    * 笔记详情页正文下方要列的子项：**这篇笔记所在目录**里的直系条目。
    * 页面 → 它自己的目录；普通笔记 → 它所在的目录（子页面与它平级）。
    * 页面自己（那个 index.md）不出现在结果里。
@@ -935,6 +1707,79 @@ export const notesApi = {
         : a.title.localeCompare(b.title, 'zh');
     });
     return out;
+  },
+
+  /**
+   * 搜索冷缓存渐进补齐：循环分批补齐所有尚未落盘正文的笔记，返回本次共补了几篇；
+   * 全部缓存好返回 0。每批都 bump 一次数据版本，界面可随批刷新并在最后一批后收敛到全集。
+   */
+  async hydrateSearchBodies(): Promise<number> {
+    const extras = getStorage() as StorageAdapter & CacheExtras;
+    let total = 0;
+    for (let round = 0; round < 200; round += 1) {
+      const done = await hydrateExcerpts(20);
+      if (done <= 0) break;
+      total += done;
+      extras?.bumpData?.();
+    }
+    return total;
+  },
+
+  /**
+   * 当前笔记（或其全部）未处理的冲突快照。没有缓存层的模式（本地目录 / 裸 WebDAV）
+   * 不会产生快照，恒返回空表。
+   */
+  async conflicts(noteId?: string): Promise<ConflictSnapshotDTO[]> {
+    const extras = cacheExtras();
+    if (!extras?.conflictSnapshots) return [];
+    const noteRel = noteId ? decodeId(noteId) : undefined;
+    const snaps = await extras.conflictSnapshots(noteRel);
+    return snaps.map(snapshotToDTO);
+  },
+
+  async getConflict(id: string): Promise<ConflictSnapshotDTO> {
+    const extras = cacheExtras();
+    const snap = extras?.conflictSnapshot ? await extras.conflictSnapshot(id) : null;
+    if (!snap) throw new StorageError('not_found', '冲突快照不存在或已处理', 404);
+    return snapshotToDTO(snap);
+  },
+
+  /**
+   * 处理一条冲突快照：
+   *   - adopt-remote：用快照（对方那版）的 title/content 覆盖当前笔记（正常 update/push），再删快照；
+   *     返回更新后的笔记 id（对方标题与本地不同时会改名换 id，调用方据此刷新路由）；
+   *   - keep-local / dismiss：删快照，当前本地版本保持不动（之前已覆盖云端为主版本），返回 undefined。
+   */
+  async resolveConflict(
+    id: string,
+    action: 'adopt-remote' | 'keep-local' | 'dismiss',
+  ): Promise<string | undefined> {
+    const extras = cacheExtras();
+    const snap = extras?.conflictSnapshot ? await extras.conflictSnapshot(id) : null;
+    if (!snap) throw new StorageError('not_found', '冲突快照不存在或已处理', 404);
+    let nextNoteId: string | undefined;
+    if (action === 'adopt-remote') {
+      const parsed = parseNote(snap.raw, baseName(snap.rel), snap.created_at);
+      const res = await notesApi.update(encodeId(snap.rel), { title: parsed.title, content: parsed.body });
+      nextNoteId = res.note.id;
+    }
+    await extras?.removeConflictSnapshot?.(id);
+    invalidateTree();
+    extras?.bumpData?.();
+    return nextNoteId;
+  },
+
+  /** 后台同步状态（待补发数量 / 是否在 drain / 最近成功同步时间） */
+  async syncStatus(): Promise<SyncStatus> {
+    const extras = getStorage() as StorageAdapter & CacheExtras;
+    if (typeof extras.syncStatus === 'function') return extras.syncStatus.call(extras);
+    return { pending: 0, draining: false, lastSyncedAt: 0 };
+  },
+
+  /** 手动重试同步：结束退避、探离线态并立刻补发 outbox + dirty 正文 */
+  async retrySync(): Promise<void> {
+    const extras = getStorage() as StorageAdapter & CacheExtras;
+    if (typeof extras.retrySync === 'function') await extras.retrySync.call(extras);
   },
 
   /**
@@ -1134,6 +1979,7 @@ export const notesApi = {
       await getStorage().delete(rel);
       // 回收站里的附件目录按同一时间戳前缀配对，一起清掉
       await getStorage().delete(trashAssetsPath(rel));
+      dropExcerptPrefix(rel);
       invalidateTree();
       return { hard: true };
     }
@@ -1163,7 +2009,30 @@ export const notesApi = {
       deleted_from: rel,
       deleted_at: now,
     };
-    await getStorage().write(trashRel, serializeNote(meta, parsed.body));
+    const trashText = serializeNote(meta, parsed.body);
+    // 原文非空时回收站副本必须是完整内容：空壳 / 丢正文一律判失败，原文不动
+    if (!trashText || (raw.trim().length > 0 && trashText.trim().length === 0)) {
+      throw new StorageError('other', '删除失败：回收站副本内容为空，原文已保留', 500);
+    }
+    if (parsed.body.length > 0 && (trashText.length < parsed.body.length || !trashText.includes(parsed.body))) {
+      throw new StorageError('other', '删除失败：回收站副本不完整，原文已保留', 500);
+    }
+    await getStorage().write(trashRel, trashText);
+    // 写完读回核对：本地模式若出现「文件在但 0 字节 / 截断」，必须在此拦住，不能继续删原文
+    let savedTrash: string | null = null;
+    try {
+      savedTrash = await readOrNull(trashRel, true);
+    } catch {
+      savedTrash = null;
+    }
+    if (savedTrash !== trashText) {
+      try {
+        await getStorage().delete(trashRel);
+      } catch {
+        /* 清理失败不掩盖原因 */
+      }
+      throw new StorageError('other', '删除失败：回收站副本写入不完整，原文已保留', 500);
+    }
 
     /*
      * 顺序：回收站副本 → 附件搬家 → 删原文。
@@ -1197,6 +2066,7 @@ export const notesApi = {
       }
       throw error;
     }
+    dropExcerptPrefix(rel);
     invalidateTree();
     return { hard: false };
   },
@@ -1214,7 +2084,8 @@ export const notesApi = {
 
 export const foldersApi = {
   async list() {
-    const { notes, dirs, pages } = await tree();
+    const data = await tree();
+    const { notes, dirs, pages } = data;
 
     const countByDir = new Map<string, number>();
     for (const note of notes) {
@@ -1237,6 +2108,7 @@ export const foldersApi = {
           note_count: countByDir.get(dir.path) ?? 0,
           // 目录里有 index.md → 这个目录是一个**页面**，给出那篇笔记的 id
           page_id: page ? encodeId(page.path) : null,
+          parent_note_id: parentNoteIdOf(data, dir.path),
         };
       });
     items.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
@@ -1362,6 +2234,81 @@ export const foldersApi = {
     };
   },
 
+  /**
+   * 把已有纯文件夹整体移入某篇笔记下（方案 A）。
+   * - 目标普通笔记先静默升级为页面形态（父 id 可能变化）；
+   * - 文件夹整棵 MOVE（子文件夹/子笔记/页面/附件随行），重名自动补后缀；
+   * - 页面目录（含 index.md 的旧页面）不是纯文件夹，应走 notesApi.moveIntoNote；
+   * - 禁止移入自己/自己的子孙：升级目标之前先校验，失败零改动；已在目标下按幂等返回。
+   */
+  async moveIntoNote(folderId: string, targetNoteId: string): Promise<MoveFolderIntoNoteResult> {
+    const folderRel = decodeId(folderId);
+    const targetRel = decodeId(targetNoteId);
+    if (!folderRel) throw new StorageError('other', '根目录不能移动', 400);
+    if (folderRel.toLowerCase().endsWith('.md')) {
+      throw new StorageError('other', '这是一篇笔记，不是纯文件夹，请用笔记移动', 400);
+    }
+    if (!targetRel || !targetRel.toLowerCase().endsWith('.md')) {
+      throw new StorageError('other', '目标不是笔记', 400);
+    }
+    if (targetRel === folderRel || targetRel.startsWith(`${folderRel}/`)) {
+      throw new StorageError('other', '不能把文件夹移入它自己或它的子笔记', 400);
+    }
+
+    const storage = getStorage();
+    const deferred = hasDeferredUpgrade(storage);
+    if (!(await entityExists(folderRel))) throw new StorageError('not_found', '文件夹不存在', 404);
+    if (await hasIndexFile(folderRel)) {
+      throw new StorageError('other', '这是一个页面笔记，不是纯文件夹，请用笔记移动', 400);
+    }
+    if (!(await entityExists(targetRel))) throw new StorageError('not_found', '目标笔记不存在', 404);
+
+    const parent = await ensureNoteContainer(targetNoteId);
+    if (parentOf(folderRel) === parent.pageDir) {
+      const data = await tree();
+      return {
+        parent: { id: parent.id, upgraded: parent.upgraded },
+        folder: folderDtoOfPath(data, folderRel),
+      };
+    }
+
+    const oldName = lastSegment(folderRel);
+    const newRel = await uniqueRel(parent.pageDir, sanitize(oldName), '', undefined);
+    try {
+      await storage.move(folderRel, newRel);
+    } catch (error) {
+      if (
+        !deferred &&
+        parent.upgraded &&
+        (await entityExists(folderRel).catch(() => false))
+      ) {
+        await rollbackDirectUpgrade(targetNoteId, parent.pageRel);
+      }
+      throw error;
+    }
+
+    migrateExcerptPrefix(folderRel, newRel);
+    invalidateTree();
+    let folder: FolderDTO;
+    try {
+      const data = await tree();
+      folder = folderDtoOfPath(data, newRel);
+    } catch {
+      const parentDir = parentOf(newRel);
+      folder = {
+        id: encodeId(newRel),
+        parent_id: parentDir ? encodeId(parentDir) : null,
+        name: lastSegment(newRel),
+        created_at: Date.now(),
+        updated_at: Date.now(),
+        note_count: 0,
+        page_id: null,
+        parent_note_id: parent.id,
+      };
+    }
+    return { parent: { id: parent.id, upgraded: parent.upgraded }, folder };
+  },
+
   /** 只解散文件夹：里面内容逐个上移到父级，再删掉这个空目录 */
   async remove(id: string) {
     const rel = decodeId(id);
@@ -1397,6 +2344,7 @@ export const foldersApi = {
 
     await getStorage().move(rel, at);
     await getStorage().write(`${at}/${ORIGIN_FILE}`, rel);
+    dropExcerptPrefix(rel);
     invalidateTree();
     return { entry, path: at };
   },
@@ -1486,6 +2434,11 @@ export interface TrashEntry {
   /** 相对同步根的路径，即 `.trash/<entry>` */
   path: string;
   kind: TrashKind;
+  /**
+   * 物理形态：'file' = 单文件笔记；'dir' = 目录条目（含旧页面 / 升级后的带子项笔记 / 文件夹）。
+   * 语义 kind 与形态 form 分开：带 index.md 的目录语义上是笔记，但物理上仍是目录。
+   */
+  form?: 'file' | 'dir';
   title: string;
   /** 顶层条目的删除时间 */
   deletedAt: number;
@@ -1624,6 +2577,7 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
         entry: entry.name,
         path: entry.path,
         kind: 'folder',
+        form: 'dir',
         title,
         deletedAt: stampFromTrashName(entry.name) || normalizeDeletedAt(entry.mtime),
         origin: origin || title,
@@ -1638,6 +2592,7 @@ export async function listTrashEntries(): Promise<TrashEntry[]> {
       entry: entry.name,
       path: entry.path,
       kind: 'note',
+      form: 'file',
       title: parsed?.title ?? stripTrashStamp(baseName(entry.path)),
       // frontmatter 没写 / 读不到正文时：退回文件名里的删除时间戳，再退回目录项 mtime；都没有就是 0（未知）
       deletedAt:

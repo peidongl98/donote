@@ -11,25 +11,34 @@
  * 菜单形态按 `docs/ui-patterns.md` 的「触发场景 → 形态」表：侧栏节点的操作是**贴着节点的
  * popover**（不是内容区那种 bottom sheet），所以位置从鼠标点 / `⋯` 按钮算，不铺满屏。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { createLatest } from '@/utils/latest';
-import { DavError, containerDirOf, decodeId, foldersApi, notesApi } from '@/storage/notes';
+import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
 import { saveFile } from '@/services/export-save';
 import { runOptimistic } from '@/services/optimistic';
+import { moveBack, moveFolder, moveNote, toastWithUndo, type MoveOrigin, type MoveTarget } from '@/services/note-move';
+import { restoreDeletedPaths } from '@/services/trash-undo';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { isTauriRuntime } from '@/storage/transport';
 import { useSelectionStore } from '@/stores/selection';
 import BatchToolbar from '@/components/BatchToolbar.vue';
-import { ancestorFolderIds, buildSidebarRows, type SidebarRow } from '@/utils/sidebar-tree';
+import {
+  ancestorSidebarKeys,
+  buildSidebarRows,
+  sidebarNoteKey,
+  type SidebarRow,
+} from '@/utils/sidebar-tree';
 import { dropHover, resolveDropPoint, setDropHover } from '@/services/drop-target';
 import AppDialog from '@/components/AppDialog.vue';
+import UiIcon from '@/components/UiIcon.vue';
 import ImportDialog from '@/components/ImportDialog.vue';
 import MoveDialog from '@/components/MoveDialog.vue';
+import { navArea } from '@/utils/overlay-state';
 
 /** 按**展开的文件夹 id**（base64url）记，与 layout store 的 `donote.sidebar` 是两个 key */
 const EXPANDED_KEY = 'donote.sidebar.expanded';
@@ -80,18 +89,28 @@ const currentFolderId = computed(() =>
   route.name === 'folder' ? String(route.params.id ?? '') : '',
 );
 
-function expand(id: string): void {
-  if (!id || expanded.value.has(id)) return;
-  expanded.value = new Set(expanded.value).add(id);
+function expandKey(key: string): void {
+  if (!key || expanded.value.has(key)) return;
+  expanded.value = new Set(expanded.value).add(key);
   persist();
 }
 
-function toggle(id: string): void {
+function toggleKey(key: string): void {
   const next = new Set(expanded.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
   expanded.value = next;
   persist();
+}
+
+/** 文件夹展开键 = 文件夹 id（兼容旧 localStorage） */
+function toggleFolder(id: string): void {
+  toggleKey(id);
+}
+
+/** 笔记展开键 = `n:<笔记 id>` */
+function toggleNote(id: string): void {
+  toggleKey(sidebarNoteKey(id));
 }
 
 const sel = useSelectionStore();
@@ -144,11 +163,12 @@ function onRowClickCapture(row: SidebarRow, event: MouseEvent): void {
   if ((event.target as HTMLElement | null)?.closest('button')) return;
   const inSelect = sel.selecting && sel.source === 'sidebar';
   const mod = event.ctrlKey || event.metaKey;
-  if (!inSelect && !mod) return;
+  const range = event.shiftKey;
+  if (!inSelect && !mod && !range) return;
   event.preventDefault();
   event.stopPropagation();
   if (!inSelect) sel.enterSelecting('notes', 'sidebar');
-  if (event.shiftKey) sel.selectRange(visibleNoteIds.value, row.note.id);
+  if (range) sel.selectRange(visibleNoteIds.value, row.note.id);
   else sel.toggle(row.note.id);
 }
 
@@ -162,9 +182,10 @@ function selectFromMenu(note: NoteSummaryDTO): void {
   startSelect(note);
 }
 
-/** 点文件夹行展开/折叠 */
+/** 点行空白处：文件夹切换展开；有子笔记的笔记行也切换展开 */
 function onRowClick(row: SidebarRow): void {
-  if (row.kind === 'folder') toggle(row.folder.id);
+  if (row.kind === 'folder') toggleFolder(row.folder.id);
+  else if (row.hasChildren) toggleNote(row.note.id);
 }
 
 const loadLatest = createLatest();
@@ -190,12 +211,10 @@ async function load(): Promise<void> {
 function revealCurrent(): void {
   const id = currentNoteId.value;
   if (!id) return;
-  const note = notes.value.find((item) => item.id === id);
-  if (!note) return;
-  const chain = ancestorFolderIds(folders.value, note.folder_id);
-  if (!chain.length || chain.every((folderId) => expanded.value.has(folderId))) return;
+  const chain = ancestorSidebarKeys(folders.value, notes.value, id);
+  if (!chain.length || chain.every((key) => expanded.value.has(key))) return;
   const next = new Set(expanded.value);
-  for (const folderId of chain) next.add(folderId);
+  for (const key of chain) next.add(key);
   expanded.value = next;
   persist();
 }
@@ -295,9 +314,104 @@ watch(menu, (next) => {
   }
 });
 
+/* ------------------------------ 键盘导航（侧栏树） ------------------------------ */
+
+const kbIndex = ref(-1);
+
+function focusTreeAt(index: number): void {
+  if (!rows.value.length) return;
+  const next = Math.max(0, Math.min(rows.value.length - 1, index));
+  kbIndex.value = next;
+  void nextTick(() => {
+    document.querySelector(`.tree [data-kb-row="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function onTreeNavKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (menu.value) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (document.querySelector('.mask, .sheet-mask, [role="menu"], [role="dialog"]')) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      active.isContentEditable ||
+      active.closest('.ProseMirror'))
+  ) {
+    return;
+  }
+  const inRail = navArea.current === 'sidebar' || Boolean(active?.closest('.rail'));
+  if (!inRail) return;
+  if (sel.selecting) return;
+  const list = rows.value;
+  if (!list.length) return;
+  const key = event.key;
+  if (key === 'ArrowDown' || key === 'j') {
+    event.preventDefault();
+    focusTreeAt(kbIndex.value < 0 ? 0 : kbIndex.value + 1);
+  } else if (key === 'ArrowUp' || key === 'k') {
+    event.preventDefault();
+    focusTreeAt(kbIndex.value < 0 ? 0 : kbIndex.value - 1);
+  } else if (key === 'Home') {
+    event.preventDefault();
+    focusTreeAt(0);
+  } else if (key === 'End') {
+    event.preventDefault();
+    focusTreeAt(list.length - 1);
+  } else if (key === 'Enter') {
+    // 没有焦点时不抢 Enter（让按钮 / 表单自己处理）
+    if (kbIndex.value < 0) return;
+    const row = list[kbIndex.value];
+    if (!row) return;
+    if (active && active !== document.body && active.closest('.rail') && active.tagName === 'BUTTON') return;
+    event.preventDefault();
+    if (row.kind === 'folder') void router.push(`/folders/${row.folder.id}`);
+    else void router.push(`/notes/${row.note.id}`);
+  } else if (key === 'F2' && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row) return;
+    event.preventDefault();
+    if (row.kind === 'folder') openRename('folder', row.folder);
+    else openRename('note', row.note);
+  } else if ((key === 'Delete' || key === 'Backspace') && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row) return;
+    event.preventDefault();
+    if (row.kind === 'folder') openDeleteFolder(row.folder);
+    else openDeleteNote(row.note);
+  } else if (key === 'ArrowRight' && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row?.hasChildren) return;
+    event.preventDefault();
+    if (!row.expanded) expandKey(row.kind === 'folder' ? row.folder.id : sidebarNoteKey(row.note.id));
+  } else if (key === 'ArrowLeft' && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row?.hasChildren || !row.expanded) return;
+    event.preventDefault();
+    toggleKey(row.kind === 'folder' ? row.folder.id : sidebarNoteKey(row.note.id));
+  } else if (key === 'Escape' && kbIndex.value >= 0) {
+    kbIndex.value = -1;
+  }
+}
+
+watch(
+  () => rows.value.length,
+  () => {
+    if (kbIndex.value >= rows.value.length) kbIndex.value = rows.value.length - 1;
+  },
+);
+
+onMounted(() => {
+  window.addEventListener('keydown', onTreeNavKey);
+});
+
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocPointerDown, true);
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('keydown', onTreeNavKey);
   window.removeEventListener('resize', closeMenu);
   window.removeEventListener('scroll', closeMenu, true);
 });
@@ -308,6 +422,7 @@ const busy = ref(false);
 
 const createOpen = ref(false);
 const createParentId = ref<string | null>(null);
+const createForNote = ref<string | null>(null);
 const createName = ref('');
 
 /** 重命名对话框两种目标共用 */
@@ -345,8 +460,9 @@ async function newNote(folder: FolderDTO | null): Promise<void> {
   busy.value = true;
   try {
     const res = await notesApi.create({ title: '', content: '', folder_id: folder?.id ?? null });
-    if (folder) expand(folder.id);
-    await router.push(`/notes/${res.note.id}`);
+    if (folder) expandKey(folder.id);
+    sync.bumpData();
+    await router.push(`/notes/${res.note.id}?new=1`);
   } catch {
     ui.toast('新建失败，请稍后重试');
   } finally {
@@ -355,41 +471,56 @@ async function newNote(folder: FolderDTO | null): Promise<void> {
 }
 
 /**
- * 新建子页面（目录 + index.md）。
- *
- * 落点分三种：目录行 → 该目录；笔记行 → 那篇笔记的**所在目录**（`containerDirOf`：
- * 页面用自己的目录，普通笔记用所在目录）；空白处 → 根目录。
+ * 新建子笔记：走 `notesApi.createChild`。普通单文件笔记第一次有子项时数据层静默升级为页面目录，
+ * 笔记 id 会变 —— 如果正开着这篇，先 router.replace 同步父笔记路由，再进入新子笔记。
  */
-async function newSubPage(folder: FolderDTO | null, noteId?: string): Promise<void> {
+async function newChildNote(note: NoteSummaryDTO): Promise<void> {
   closeMenu();
   if (busy.value) return;
   busy.value = true;
+  const wasCurrent = currentNoteId.value === note.id;
   try {
-    const parentDir = noteId
-      ? containerDirOf(decodeId(noteId))
-      : folder
-        ? decodeId(folder.id)
-        : '';
-    const res = await notesApi.createPage({ parent_dir: parentDir });
-    if (folder) expand(folder.id);
-    await router.push(`/notes/${res.note.id}`);
-  } catch {
-    ui.toast('新建子页面失败，请稍后重试');
+    await flushOpenEditorIfNeeded(note.id, wasCurrent);
+    const res = await notesApi.createChild(note.id, {});
+    const parentId = res.parent.id;
+    expandKey(sidebarNoteKey(parentId));
+    if (res.parent.upgraded && wasCurrent) await router.replace(`/notes/${parentId}`);
+    sync.bumpData();
+    await load();
+    await router.push(`/notes/${res.note.id}?new=1`);
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '新建子笔记失败，请稍后重试');
   } finally {
     busy.value = false;
   }
 }
 
-/** 打开目录行代表的页面（那个目录里有 index.md） */
-function openPage(folder: FolderDTO): void {
-  closeMenu();
-  if (!folder.page_id) return;
-  void router.push(`/notes/${folder.page_id}`);
+/**
+ * 侧栏里新建子笔记时如果正开着这篇笔记，先让编辑页把未落盘改动写回去再升级路径
+ * （编辑页的自动保存 debounce 1.2s；升级会重命名文件，晚到的保存会写到旧路径）。
+ */
+async function flushOpenEditorIfNeeded(noteId: string, wasCurrent: boolean): Promise<void> {
+  if (!wasCurrent) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active?.closest('.editor')) return; // 用户在编辑页里操作侧栏时编辑页自己会跟着 id 变化保存
+  // 没有外部可调 flush：稍等自动保存一个节拍，确保正文已写回再升级目录
+  await new Promise((resolve) => setTimeout(resolve, 1350));
+  void noteId;
 }
 
 function openCreateFolder(parent: FolderDTO | null): void {
   closeMenu();
+  createForNote.value = null;
   createParentId.value = parent?.id ?? null;
+  createName.value = '';
+  createOpen.value = true;
+}
+
+/** 在某篇笔记下新建子文件夹（同样会触发静默升级） */
+function openCreateChildFolder(note: NoteSummaryDTO): void {
+  closeMenu();
+  createForNote.value = note.id;
+  createParentId.value = null;
   createName.value = '';
   createOpen.value = true;
 }
@@ -531,11 +662,22 @@ async function submitCreate(): Promise<void> {
   }
   busy.value = true;
   try {
-    await foldersApi.create({ name, parent_id: createParentId.value });
+    const forNote = createForNote.value;
+    if (forNote) {
+      const wasCurrent = currentNoteId.value === forNote;
+      await flushOpenEditorIfNeeded(forNote, wasCurrent);
+      const res = await notesApi.createChildFolder(forNote, { name });
+      const parentId = res.parent.id;
+      expandKey(sidebarNoteKey(parentId));
+      if (res.parent.upgraded && wasCurrent) await router.replace(`/notes/${parentId}`);
+    } else {
+      await foldersApi.create({ name, parent_id: createParentId.value });
+      // 新建在折叠着的文件夹下，不展开的话用户看不到结果，会以为没成功
+      if (createParentId.value) expandKey(createParentId.value);
+    }
     createOpen.value = false;
-    // 新建在折叠着的文件夹下，不展开的话用户看不到结果，会以为没成功
-    if (createParentId.value) expand(createParentId.value);
     ui.toast('已创建');
+    sync.bumpData();
     await load();
   } catch (err) {
     ui.toast(err instanceof DavError ? err.message : '创建失败');
@@ -549,12 +691,36 @@ async function submitRename(): Promise<void> {
   const name = renameName.value.trim();
   if (!target || !name) return;
   busy.value = true;
+  const kind: 'folder' | 'note' = renameKind.value === 'folder' ? 'folder' : 'note';
+  const oldName = kind === 'folder' ? (target as FolderDTO).name : (target as NoteSummaryDTO).title;
   try {
-    if (renameKind.value === 'folder') await foldersApi.rename(target.id, name);
-    else await notesApi.update(target.id, { title: name });
-    renameOpen.value = false;
-    ui.toast('已重命名');
-    await load();
+    if (kind === 'folder') {
+      const folder = target as FolderDTO;
+      const res = await foldersApi.rename(folder.id, name);
+      renameOpen.value = false;
+      await load();
+      const newId = res.folder.id;
+      const newName = res.folder.name;
+      if (currentFolderId.value === folder.id) await router.replace(`/folders/${newId}`);
+      toastWithUndo('已重命名', async () => {
+        const back = await foldersApi.rename(newId, oldName);
+        if (currentFolderId.value === newId) await router.replace(`/folders/${back.folder.id}`);
+        await load();
+      });
+      void newName;
+    } else {
+      const note = target as NoteSummaryDTO;
+      const res = await notesApi.update(note.id, { title: name });
+      renameOpen.value = false;
+      await load();
+      const newId = res.note.id;
+      if (currentNoteId.value === note.id) await router.replace(`/notes/${newId}`);
+      toastWithUndo('已重命名', async () => {
+        const back = await notesApi.update(newId, { title: oldName });
+        if (currentNoteId.value === newId) await router.replace(`/notes/${back.note.id}`);
+        await load();
+      });
+    }
   } catch (err) {
     ui.toast(err instanceof DavError ? err.message : '重命名失败');
   } finally {
@@ -562,22 +728,47 @@ async function submitRename(): Promise<void> {
   }
 }
 
-async function submitMove(folderId: string | null): Promise<void> {
-  const target = moveTarget.value;
-  if (!target) return;
+async function submitMove(target: MoveTarget): Promise<void> {
+  const item = moveTarget.value;
+  if (!item) return;
   busy.value = true;
+  const kind: 'folder' | 'note' = moveKind.value === 'folder' ? 'folder' : 'note';
+  const origin: MoveOrigin =
+    kind === 'folder'
+      ? (item as FolderDTO).parent_note_id
+        ? { kind: 'note', id: (item as FolderDTO).parent_note_id ?? null }
+        : { kind: 'folder', id: (item as FolderDTO).parent_id ?? null }
+      : (item as NoteSummaryDTO).parent_note_id
+        ? { kind: 'note', id: (item as NoteSummaryDTO).parent_note_id ?? null }
+        : { kind: 'folder', id: (item as NoteSummaryDTO).folder_id ?? null };
   try {
-    if (moveKind.value === 'folder') {
-      await foldersApi.move(target.id, folderId);
-      await load();
-    } else {
-      await notesApi.update(target.id, { folder_id: folderId });
-      await load();
-    }
+    const res =
+      kind === 'folder'
+        ? await moveFolder(item.id, target)
+        : await moveNote(item.id, target);
     moveOpen.value = false;
-    ui.toast(folderId ? '已移动' : '已移到未归类');
+    if (kind === 'folder' && currentFolderId.value === item.id) await router.replace(`/folders/${res.id}`);
+    if (kind === 'note' && currentNoteId.value === item.id) await router.replace(`/notes/${res.id}`);
+    if (res.targetUpgraded && target.kind === 'note' && !res.targetId) {
+      /* 目标升级但未给新 id 时无需跳转 */
+    } else if (res.targetUpgraded && target.kind === 'note' && currentNoteId.value === target.id) {
+      await router.replace(`/notes/${res.targetId}`);
+    }
+    const where =
+      target.kind === 'note'
+        ? `「${target.label ?? '笔记'}」`
+        : target.kind === 'folder'
+          ? `「${target.label ?? '文件夹'}」`
+          : '未归类';
+    await load();
+    toastWithUndo(`已移动到${where}`, async () => {
+      const back = await moveBack(kind, res.id, origin);
+      if (kind === 'folder' && currentFolderId.value === res.id) await router.replace(`/folders/${back.id}`);
+      if (kind === 'note' && currentNoteId.value === res.id) await router.replace(`/notes/${back.id}`);
+      await load();
+    });
   } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '移动失败');
+    ui.toast(err instanceof DavError ? err.message : err instanceof Error ? err.message : '移动失败');
   } finally {
     busy.value = false;
   }
@@ -594,6 +785,7 @@ function submitDeleteFolder(): void {
     run: () => foldersApi.trash(target.id),
     done: '已移入回收站',
     fail: '删除失败，条目已恢复',
+    undo: () => restoreDeletedPaths([decodeId(target.id)]),
   });
   void leaveIfCurrent(target, 'folder');
 }
@@ -625,6 +817,7 @@ function submitDeleteNote(): void {
     run: () => notesApi.remove(target.id),
     done: '已移入回收站',
     fail: '删除失败，条目已恢复',
+    undo: () => restoreDeletedPaths([decodeId(target.id)]),
   });
   void leaveIfCurrent(target, 'note');
 }
@@ -667,21 +860,42 @@ function labelOf(row: SidebarRow): string {
   return row.kind === 'folder' ? row.folder.name : row.note.title;
 }
 
-/** 这一行作为落点时，接的是哪个目录（文件夹行 = 自己，笔记行 = 它所在的目录） */
+/** 这一行作为落点时，接的是哪个目录（只有文件夹行接内部拖动；笔记行的落点走 data-drop-note） */
 function folderUnder(row: SidebarRow): string {
-  return row.kind === 'folder' ? row.folder.id : (row.note.folder_id ?? '');
+  return row.kind === 'folder' ? row.folder.id : '';
 }
 
 /** 树容器那一行代表根目录，用它当高亮的键 */
 const ROOT_KEY = 'root';
 
-/** 落点能不能接：不能放回原处、不能放进自己或自己的子树 */
-function canDrop(row: SidebarRow, folderId: string | null): boolean {
-  if (row.kind === 'note') return folderId !== (row.note.folder_id ?? null);
-  if (folderId === (row.folder.parent_id ?? null)) return false;
-  if (!folderId) return true;
+/**
+ * 落点能不能接：不能放回原处、不能放进自己或自己的子树。
+ * 笔记行目前不作为内部搬移目标（数据层还没有「移到某篇笔记下」的 API）；
+ * 外部拖入 .md 到笔记行由 DropOverlay 走 createChild，不受这里限制。
+ */
+function noteDescendsFrom(noteId: string, ancestorId: string): boolean {
+  if (noteId === ancestorId) return true;
+  const byId = new Map(notes.value.map((item) => [item.id, item]));
+  let cur = byId.get(noteId);
+  for (let guard = 0; cur && guard < 64; guard += 1) {
+    if (cur.id === ancestorId) return true;
+    cur = cur.parent_note_id ? byId.get(cur.parent_note_id) : undefined;
+  }
+  return false;
+}
+
+function canDrop(row: SidebarRow, point: { folderId: string | null; noteId: string | null }): boolean {
+  if (point.noteId) {
+    if (row.kind === 'note') return !noteDescendsFrom(point.noteId, row.note.id);
+    const self = decodeId(row.folder.id);
+    const targetPath = decodeId(point.noteId);
+    return targetPath !== self && !targetPath.startsWith(`${self}/`);
+  }
+  if (row.kind === 'note') return point.folderId !== (row.note.folder_id ?? null);
+  if (point.folderId === (row.folder.parent_id ?? null)) return false;
+  if (!point.folderId) return true;
   const self = decodeId(row.folder.id);
-  const to = decodeId(folderId);
+  const to = decodeId(point.folderId);
   return to !== self && !to.startsWith(`${self}/`);
 }
 
@@ -736,7 +950,7 @@ function onPointerMove(event: PointerEvent): void {
   event.preventDefault();
   ghost.value = { x: event.clientX, y: event.clientY, label: labelOf(row) };
   const point = resolveDropPoint(event.clientX, event.clientY);
-  setDropHover(point && canDrop(row, point.folderId) ? point.key : null);
+  setDropHover(point && canDrop(row, point) ? point.key : null);
 }
 
 async function onPointerUp(event: PointerEvent): Promise<void> {
@@ -752,8 +966,8 @@ async function onPointerUp(event: PointerEvent): Promise<void> {
   window.setTimeout(() => {
     swallowClick = false;
   }, 120);
-  if (!point || !canDrop(row, point.folderId)) return;
-  await commitMove(row, point.folderId);
+  if (!point || !canDrop(row, point)) return;
+  await commitMove(row, point.folderId, point.noteId);
 }
 
 function onTreeClickCapture(event: MouseEvent): void {
@@ -763,21 +977,51 @@ function onTreeClickCapture(event: MouseEvent): void {
   event.stopPropagation();
 }
 
-async function commitMove(row: SidebarRow, folderId: string | null): Promise<void> {
+async function commitMove(
+  row: SidebarRow,
+  folderId: string | null,
+  noteId: string | null = null,
+): Promise<void> {
   busy.value = true;
+  const target: MoveTarget = noteId
+    ? { kind: 'note', id: noteId, label: notes.value.find((item) => item.id === noteId)?.title }
+    : folderId
+      ? { kind: 'folder', id: folderId, label: folders.value.find((item) => item.id === folderId)?.name }
+      : { kind: 'root', id: null, label: '未归类' };
+  const origin: MoveOrigin =
+    row.kind === 'folder'
+      ? row.folder.parent_note_id
+        ? { kind: 'note', id: row.folder.parent_note_id }
+        : { kind: 'folder', id: row.folder.parent_id ?? null }
+      : row.note.parent_note_id
+        ? { kind: 'note', id: row.note.parent_note_id }
+        : { kind: 'folder', id: row.note.folder_id ?? null };
   try {
-    if (row.kind === 'folder') {
-      await foldersApi.move(row.folder.id, folderId);
-    } else {
-      const res = await notesApi.update(row.note.id, { folder_id: folderId });
-      // 页面（…/index.md）被移动时目录跟着改名，id 会变；正在看它就跟着跳，否则详情页 404
-      if (row.note.id === currentNoteId.value) await router.replace(`/notes/${res.note.id}`);
+    const res =
+      row.kind === 'folder'
+        ? await moveFolder(row.folder.id, target)
+        : await moveNote(row.note.id, target);
+    if (row.kind === 'folder' && row.folder.id === currentFolderId.value) {
+      await router.replace(`/folders/${res.id}`);
     }
-    if (folderId) expand(folderId);
-    ui.toast(folderId ? '已移动' : '已移到未归类');
+    if (row.kind === 'note' && row.note.id === currentNoteId.value) {
+      await router.replace(`/notes/${res.id}`);
+    }
+    if (res.targetUpgraded && noteId && currentNoteId.value === noteId) {
+      await router.replace(`/notes/${res.targetId}`);
+    }
+    if (folderId) expandKey(folderId);
+    if (noteId) expandKey(sidebarNoteKey(res.targetId ?? noteId));
+    const where = target.kind === 'root' ? '未归类' : `「${target.label ?? ''}」`;
     await load();
+    toastWithUndo(`已移动到${where}`, async () => {
+      const back = await moveBack(row.kind, res.id, origin);
+      if (row.kind === 'folder' && currentFolderId.value === res.id) await router.replace(`/folders/${back.id}`);
+      if (row.kind === 'note' && currentNoteId.value === res.id) await router.replace(`/notes/${back.id}`);
+      await load();
+    });
   } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '移动失败');
+    ui.toast(err instanceof DavError ? err.message : err instanceof Error ? err.message : '移动失败');
   } finally {
     busy.value = false;
   }
@@ -794,26 +1038,28 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
     data-drop-label="未归类"
     @contextmenu.prevent="onBlankMenu"
     @click.capture="onTreeClickCapture"
+    @pointerenter="navArea.current = 'sidebar'"
   >
-    <p v-if="!rows.length" class="tree-empty">还没有文件夹，右键这里可以新建</p>
+    <p v-if="!rows.length" class="tree-empty">这里还没有内容，右键可新建笔记或文件夹</p>
 
     <div
-      v-for="row in rows"
+      v-for="(row, index) in rows"
       :key="row.kind === 'folder' ? row.folder.id : row.note.id"
       class="tree-row"
+      :data-kb-row="index"
       :class="{
-        'is-branch': row.kind === 'folder',
+        'is-branch': row.kind === 'folder' || row.hasChildren,
+        'is-kb-focus': index === kbIndex,
         'is-current':
           (row.kind === 'note' && row.note.id === currentNoteId) ||
-          (row.kind === 'folder' &&
-            (row.folder.id === currentFolderId ||
-              (!!row.pageId && row.pageId === currentNoteId))),
+          (row.kind === 'folder' && row.folder.id === currentFolderId),
         'is-drop': dropHover.key === rowKey(row),
         'is-drag-src': !!dragging && rowKey(dragging) === rowKey(row),
       }"
       :style="{ paddingLeft: `${row.depth * 18}px` }"
       :data-drop-key="rowKey(row)"
       :data-drop-folder="folderUnder(row)"
+      :data-drop-note="row.kind === 'note' ? row.note.id : ''"
       :data-drop-kind="row.kind"
       :data-drop-label="labelOf(row)"
       draggable="false"
@@ -829,35 +1075,22 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
           type="button"
           :aria-expanded="row.expanded"
           :aria-label="row.expanded ? '折叠' : '展开'"
-          @click.stop="toggle(row.folder.id)"
+          @click.stop="toggleFolder(row.folder.id)"
         >
-          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-            <path
-              d="m9 6 6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <UiIcon name="chevron" :size="14" :stroke="2" />
         </button>
         <span v-else class="twist" aria-hidden="true" />
 
-        <!--
-          目录里有 index.md → 这个目录本身是一个**页面**：图标换成 📄、点它进笔记详情页。
-          展开箭头照旧（页面也能装子项）。没有 index.md 的目录仍是 📁 → 文件夹详情页。
-        -->
+        <!-- 纯文件夹行：色块文件夹图标 + 名称，点击进文件夹详情；右侧箭头展开子项 -->
         <RouterLink
           class="tree-link"
           draggable="false"
-          :to="row.pageId ? `/notes/${row.pageId}` : `/folders/${row.folder.id}`"
+          :to="`/folders/${row.folder.id}`"
           @click.stop
         >
-          <span class="tree-label">{{ row.pageId ? '📄' : '📁' }} {{ row.folder.name }}</span>
+          <span class="tree-label">📁 {{ row.folder.name }}</span>
         </RouterLink>
-        <!-- 名字只占自己的宽度，右边这片留给「点行 = 展开折叠」。
-             名字撑满整行的话，用户点哪儿都是跳转，等于没有「点行折叠」这个操作 -->
+        <!-- 名字只占自己的宽度，右边这片留给「点行 = 展开折叠」 -->
         <span class="tree-fill" />
 
         <span class="tree-actions">
@@ -865,18 +1098,10 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             class="act"
             type="button"
             :disabled="busy"
-            :aria-label="row.pageId ? '在此新建子页面' : '在此文件夹新建笔记'"
-            @click.stop="row.pageId ? newSubPage(row.folder) : newNote(row.folder)"
+            aria-label="在此文件夹新建笔记"
+            @click.stop="newNote(row.folder)"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <path
-                d="M12 6v12M6 12h12"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
-            </svg>
+            <UiIcon name="plus" :size="15" />
           </button>
           <button
             class="act"
@@ -885,32 +1110,52 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             :aria-haspopup="true"
             @click.stop="onDots('folder', row.folder, $event)"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <circle cx="5" cy="12" r="1.7" fill="currentColor" />
-              <circle cx="12" cy="12" r="1.7" fill="currentColor" />
-              <circle cx="19" cy="12" r="1.7" fill="currentColor" />
-            </svg>
+            <UiIcon name="more" :size="15" />
           </button>
         </span>
       </template>
 
       <template v-else>
-        <span class="twist" aria-hidden="true" />
+        <button
+          v-if="row.hasChildren"
+          class="twist"
+          type="button"
+          :aria-expanded="row.expanded"
+          :aria-label="row.expanded ? '折叠' : '展开'"
+          @click.stop="toggleNote(row.note.id)"
+        >
+          <UiIcon name="chevron" :size="14" :stroke="2" />
+        </button>
+        <span v-else class="twist" aria-hidden="true" />
         <RouterLink
           class="tree-link"
           draggable="false"
           :to="`/notes/${row.note.id}`"
+          @click.stop
         >
           <span v-if="sel.selecting && sel.source === 'sidebar'" class="sel-box" :class="{ on: sel.has(row.note.id) }">
             <span v-if="sel.has(row.note.id)">✓</span>
           </span>
-          <span class="tree-label">📄 {{ row.note.title }}</span>
+          <span class="tree-label">{{ row.note.title }}</span>
+          <span v-if="(row.note.child_note_count ?? 0) > 0" class="tree-note-count">
+            {{ row.note.child_note_count }} 篇子笔记
+          </span>
         </RouterLink>
         <span class="tree-fill" />
 
         <!-- 触屏没有右键：笔记行同样给一个 ⋯ 入口，走同一张动作表；
              鼠标划过还露出一个勾选框，点它直接进侧栏多选（与列表卡片一致） -->
         <span class="tree-actions">
+          <button
+            class="act"
+            type="button"
+            :disabled="busy"
+            aria-label="新建子笔记"
+            title="新建子笔记"
+            @click.stop="newChildNote(row.note)"
+          >
+            <UiIcon name="plus" :size="15" />
+          </button>
           <button
             v-if="!(sel.selecting && sel.source === 'sidebar')"
             class="act pick"
@@ -919,26 +1164,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             title="多选"
             @click.stop="pickNote(row.note)"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <rect
-                x="4.5"
-                y="4.5"
-                width="15"
-                height="15"
-                rx="3"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-              />
-              <path
-                d="m8.5 12.2 2.5 2.5 4.6-5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <UiIcon name="checklist" :size="15" />
           </button>
           <button
             class="act"
@@ -947,11 +1173,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             :aria-haspopup="true"
             @click.stop="onDots('note', row.note, $event)"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <circle cx="5" cy="12" r="1.7" fill="currentColor" />
-              <circle cx="12" cy="12" r="1.7" fill="currentColor" />
-              <circle cx="19" cy="12" r="1.7" fill="currentColor" />
-            </svg>
+            <UiIcon name="more" :size="15" />
           </button>
         </span>
       </template>
@@ -970,29 +1192,13 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
       >
         <p class="menu-title">
           <template v-if="menu.kind === 'folder'">📁 {{ menu.folder?.name }}</template>
-          <template v-else-if="menu.kind === 'note'">📄 {{ menu.note?.title }}</template>
+          <template v-else-if="menu.kind === 'note'">{{ menu.note?.title }}</template>
           <template v-else>我的笔记</template>
         </p>
 
         <template v-if="menu.kind === 'folder'">
-          <button
-            v-if="menu.folder?.page_id"
-            type="button"
-            class="menu-item"
-            @click="openPage(menu.folder!)"
-          >
-            打开页面
-          </button>
           <button type="button" class="menu-item" :disabled="busy" @click="newNote(menu.folder)">
             新建笔记
-          </button>
-          <button
-            type="button"
-            class="menu-item"
-            :disabled="busy"
-            @click="newSubPage(menu.folder)"
-          >
-            新建子页面
           </button>
           <button type="button" class="menu-item" @click="openCreateFolder(menu.folder)">
             新建子文件夹
@@ -1021,12 +1227,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
           >
             删除…
           </button>
-          <!--
-            「解散（内容上移）」对页面没有意义：页面自己就是那个 index.md，解散会把它变成一个
-            同名的 X.md，等于把页面悄悄拆掉。有页面的目录不提供这一项。
-          -->
           <button
-            v-if="!menu.folder?.page_id"
             type="button"
             class="menu-item"
             @click="openDismiss(menu.folder!)"
@@ -1042,9 +1243,17 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
             type="button"
             class="menu-item"
             :disabled="busy"
-            @click="newSubPage(null, menu.note!.id)"
+            @click="newChildNote(menu.note!)"
           >
-            新建子页面
+            新建子笔记
+          </button>
+          <button
+            type="button"
+            class="menu-item"
+            :disabled="busy"
+            @click="openCreateChildFolder(menu.note!)"
+          >
+            新建子文件夹
           </button>
           <button type="button" class="menu-item" @click="openRename('note', menu.note!)">
             重命名
@@ -1082,9 +1291,6 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
           <button type="button" class="menu-item" :disabled="busy" @click="newNote(null)">
             新建笔记
           </button>
-          <button type="button" class="menu-item" :disabled="busy" @click="newSubPage(null)">
-            新建页面
-          </button>
           <button type="button" class="menu-item" @click="openCreateFolder(null)">
             新建文件夹
           </button>
@@ -1113,7 +1319,14 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
     @close="createOpen = false"
     @confirm="submitCreate"
   >
-    <input v-model="createName" class="menu-input" type="text" placeholder="文件夹名称" maxlength="60" />
+    <input
+      v-model="createName"
+      class="menu-input"
+      type="text"
+      placeholder="文件夹名称"
+      maxlength="60"
+      @keyup.enter="submitCreate"
+    />
   </AppDialog>
 
   <AppDialog
@@ -1124,13 +1337,13 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
     @close="renameOpen = false"
     @confirm="submitRename"
   >
-    <input v-model="renameName" class="menu-input" type="text" maxlength="60" />
+    <input v-model="renameName" class="menu-input" type="text" maxlength="60" @keyup.enter="submitRename" />
   </AppDialog>
 
   <MoveDialog
     :open="moveOpen"
     :busy="busy"
-    :exclude-ids="moveKind === 'folder' && moveTarget ? [moveTarget.id] : []"
+    :exclude-ids="moveTarget ? [moveTarget.id] : []"
     @close="moveOpen = false"
     @pick="submitMove"
   />
@@ -1235,6 +1448,9 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
   position: relative;
   display: flex;
   align-items: center;
+  /* 0.4.29 大库渲染优化：视口外的树行跳过布局/绘制，滚动时再补 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 30px;
   /* 行是可拖动对象，浏览器别插手：链接默认 draggable，一拖就变成原生拖拽，
      pointercancel 会把我们的事件流掐断（拖动功能就废了） */
   user-select: none;
@@ -1300,7 +1516,7 @@ async function commitMove(row: SidebarRow, folderId: string | null): Promise<voi
   height: 15px;
   margin-right: 4px;
   border: 1px solid var(--text-2);
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   font-size: 11px;
   line-height: 1;
   vertical-align: -2px;
@@ -1369,6 +1585,14 @@ button.twist:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tree-note-count {
+  flex: none;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0.8;
 }
 
 /* 悬停按钮留在流里、只改透明度：不占位会让标题在悬停时横向跳，绝对定位又要跟 glass 的层级打架 */
@@ -1468,6 +1692,10 @@ button.twist:hover {
   background: var(--surface);
   border: 1px solid var(--surface-border);
   font-size: 15px;
+}
+.menu-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .menu-tip {

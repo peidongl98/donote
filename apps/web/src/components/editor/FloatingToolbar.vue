@@ -7,6 +7,7 @@
  * 所有按钮都 mousedown.prevent —— 一旦让鼠标按下夺走焦点，选区就没了，命令会打空。
  */
 import type { Editor } from '@milkdown/kit/core';
+import UiIcon from '@/components/UiIcon.vue';
 import {
   clearFormat,
   toggleEmphasis,
@@ -73,18 +74,7 @@ function onTool(id: string, editor: Editor | null): void {
       @mousedown.prevent
       @click="onTool(tool.id, editor)"
     >
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <path
-          v-for="(d, i) in tool.paths"
-          :key="i"
-          :d="d"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <UiIcon :name="tool.id" :size="16" :stroke="1.7" />
     </button>
 
     <span class="divider" aria-hidden="true" />
@@ -97,10 +87,7 @@ function onTool(id: string, editor: Editor | null): void {
       @mousedown.prevent
       @click="clearFormat(editor)"
     >
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <path d="M7 7h7M10.5 7 8.5 17M12 17h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        <path d="m15.5 13.5 4 4M19.5 13.5l-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-      </svg>
+      <UiIcon name="clearFormat" :size="16" :stroke="1.7" />
     </button>
   </div>
 </template>
@@ -131,7 +118,7 @@ function onTool(id: string, editor: Editor | null): void {
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--r-xs);
   color: var(--text-2);
   transition:
     background-color var(--dur-fast) var(--ease-smooth),

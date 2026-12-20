@@ -5,7 +5,7 @@
  * 宽度由 CSS 变量 --sidebar-w 定，主内容让位靠 <html data-sidebar> 推导出的
  * --content-offset，两侧不会各算各的。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { createLatest } from '@/utils/latest';
 import { notesApi } from '@/storage/notes';
@@ -17,6 +17,9 @@ import { useUiStore } from '@/stores/ui';
 import { useSelectionStore } from '@/stores/selection';
 import SidebarTree from '@/components/SidebarTree.vue';
 import ImportButton from '@/components/ImportButton.vue';
+import UiIcon from '@/components/UiIcon.vue';
+import ShortcutHelp from '@/components/ShortcutHelp.vue';
+import { helpState, paletteState } from '@/utils/overlay-state';
 
 const layout = useLayoutStore();
 const ui = useUiStore();
@@ -35,6 +38,33 @@ function toggleSelect(): void {
 }
 
 const creating = ref(false);
+const helpOpen = computed({
+  get: () => helpState.open,
+  set: (open: boolean) => {
+    helpState.open = open;
+  },
+});
+
+function onGlobalShortcut(e: KeyboardEvent): void {
+  if (e.defaultPrevented || e.isComposing) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('input, textarea, select, [contenteditable="true"], .ProseMirror')) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (e.key === '?' || (e.shiftKey && e.key === '/') || (mod && !e.altKey && e.key === '/')) {
+    // 命令面板开着时 ? 归面板输入框，不再叠一层总览
+    if (paletteState.open) return;
+    e.preventDefault();
+    helpState.open = true;
+    return;
+  }
+  if (e.key === 'Escape' && helpState.open) {
+    e.preventDefault();
+    helpState.open = false;
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onGlobalShortcut));
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalShortcut));
 /** 导入完递增一次，让树重取目录（导入走 notesApi.create，不经过 sync.dataVersion） */
 const reloadToken = ref(0);
 
@@ -139,19 +169,37 @@ async function loadTags(): Promise<void> {
   }
 }
 
+/**
+ * 标签重算带一点防抖（0.4.29）：notesApi.tags() 内部会 hydrateExcerpts，删除/移动后的
+ * 路由切换瞬间立即重算会拿旧目录快照去读刚搬进回收站的路径，把缓存行又写回原位置。
+ * 让结构操作先落定，再补标签。
+ */
+let tagTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleLoadTags(): void {
+  if (tagTimer) clearTimeout(tagTimer);
+  tagTimer = setTimeout(() => {
+    tagTimer = null;
+    void loadTags();
+  }, 380);
+}
+
 onMounted(async () => {
   await loadTags();
-  watch(() => sync.dataVersion, () => void loadTags());
+  watch(() => sync.dataVersion, scheduleLoadTags);
 });
-watch(() => layout.open, () => void loadTags());
-watch(() => route.fullPath, () => void loadTags());
+watch(() => layout.open, scheduleLoadTags);
+watch(() => route.fullPath, scheduleLoadTags);
+onBeforeUnmount(() => {
+  if (tagTimer) clearTimeout(tagTimer);
+  tagTimer = null;
+});
 
 async function create(): Promise<void> {
   if (creating.value) return;
   creating.value = true;
   try {
     const res = await notesApi.create({ title: '', content: '' });
-    await router.push(`/notes/${res.note.id}`);
+    await router.push(`/notes/${res.note.id}?new=1`);
   } catch {
     ui.toast('新建失败，请稍后重试');
   } finally {
@@ -217,24 +265,12 @@ function onResizeKey(e: KeyboardEvent): void {
       </span>
       <span class="name">DoNote</span>
       <button class="rail-close" type="button" aria-label="收起侧边栏" @click="layout.toggle()">
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            d="M14.5 5.5 8 12l6.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon name="sidebar" :size="18" />
       </button>
     </div>
 
     <form class="rail-search" role="search" @submit.prevent="search">
-      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-        <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-      </svg>
+      <UiIcon name="search" :size="16" />
       <input
         v-model="keyword"
         type="search"
@@ -246,9 +282,7 @@ function onResizeKey(e: KeyboardEvent): void {
 
     <div class="new-row">
       <button class="new" type="button" :disabled="creating" @click="create">
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path d="M12 6v12M6 12h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-        </svg>
+        <UiIcon name="plus" :size="18" />
         新建笔记
       </button>
       <ImportButton compact label="导入" @done="onImported" />
@@ -261,26 +295,7 @@ function onResizeKey(e: KeyboardEvent): void {
         :title="sidebarSelecting ? '退出多选' : '多选笔记'"
         @click="toggleSelect"
       >
-        <svg v-if="!sidebarSelecting" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-          <rect x="4.5" y="4.5" width="15" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.7" />
-          <path
-            d="m8.5 12.2 2.5 2.5 4.6-5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-          <path
-            d="M6 6l12 12M18 6 6 18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.9"
-            stroke-linecap="round"
-          />
-        </svg>
+        <UiIcon :name="sidebarSelecting ? 'close' : 'check'" :size="17" />
       </button>
     </div>
 
@@ -297,45 +312,7 @@ function onResizeKey(e: KeyboardEvent): void {
           :class="{ 'is-active': entry.match(route.path) && route.path !== '/login' }"
 
         >
-          <svg v-if="entry.icon === 'notes'" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path
-              d="M6 3.75h9.5a2.75 2.75 0 0 1 2.75 2.75v13.75H8.75A2.75 2.75 0 0 1 6 17.5V3.75Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linejoin="round"
-            />
-            <path d="M9.5 9h5M9.5 12.5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-          <svg v-else-if="entry.icon === 'folder'" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path
-              d="M3.5 6.75A1.75 1.75 0 0 1 5.25 5h3.4l1.7 2h8.4a1.75 1.75 0 0 1 1.75 1.75v7.5A1.75 1.75 0 0 1 18.75 18H5.25a1.75 1.75 0 0 1-1.75-1.75Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <svg v-else-if="entry.icon === 'trash'" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path
-              d="M5.5 7h13M10 7V5.5h4V7M7 7l.9 12h8.2L17 7"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <svg v-else viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <circle cx="12" cy="12" r="2.75" fill="none" stroke="currentColor" stroke-width="1.6" />
-            <path
-              d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4 6 18M18 18l-1.6-1.6M7.6 7.6 6 6"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-            />
-          </svg>
+          <UiIcon :name="entry.icon === 'notes' ? 'list' : entry.icon === 'gear' ? 'settings' : entry.icon" :size="18" />
           {{ entry.label }}
         </RouterLink>
       </template>
@@ -359,9 +336,23 @@ function onResizeKey(e: KeyboardEvent): void {
       </div>
     </nav>
 
+    <button type="button" class="help-entry" title="命令面板 (Ctrl+K / Ctrl+P)" @click="paletteState.open = true">
+      <UiIcon name="command" :size="17" />
+      <span>命令面板</span>
+      <kbd>Ctrl K</kbd>
+    </button>
+
+    <button type="button" class="help-entry" title="快捷键总览 (?)" @click="helpState.open = true">
+      <UiIcon name="keyboard" :size="17" />
+      <span>快捷键</span>
+      <kbd>?</kbd>
+    </button>
+
     <div class="rail-foot">
       <span class="hint">{{ dataPlaceText }}</span>
     </div>
+
+    <ShortcutHelp :open="helpState.open" @close="helpState.open = false" />
 
     <!--
       宽度手柄。双击回到默认宽度，键盘左右方向键也能推。
@@ -437,7 +428,7 @@ html[data-sidebar='closed'] .rail {
   bottom: 8px;
   left: 3px;
   width: 1px;
-  border-radius: 1px;
+  border-radius: var(--r-pill);
   background: var(--accent);
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-smooth);
@@ -462,7 +453,7 @@ html[data-resizing] .rail-resizer::after {
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 9px;
+  border-radius: var(--r-xs);
   overflow: hidden;
   flex: none;
 }
@@ -646,6 +637,33 @@ html[data-resizing] .rail-resizer::after {
 .nav-item.is-active svg {
   color: var(--accent);
   opacity: 1;
+}
+
+.help-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  transition: background-color var(--dur-fast) var(--ease-smooth), color var(--dur-fast) var(--ease-smooth);
+}
+
+.help-entry:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.help-entry kbd {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--surface-border);
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 .rail-foot {

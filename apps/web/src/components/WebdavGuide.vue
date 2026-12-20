@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = defineProps<{
   /** 当前填写的服务器地址，只用来决定展示哪一套说明，不做校验 */
@@ -21,16 +22,10 @@ const isJianguoyun = computed(() => {
   <div class="guide" :class="{ 'is-open': open }">
     <button type="button" class="head" :aria-expanded="open" @click="open = !open">
       <span class="mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16">
-          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" />
-          <path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.1-2.6 3.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          <circle cx="12" cy="17" r="1" fill="currentColor" />
-        </svg>
+        <UiIcon name="info" :size="16" :stroke="1.6" />
       </span>
       <span class="head-text">密码怎么填？</span>
-      <svg class="chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-        <path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
+      <UiIcon class="chev" name="chevronDown" :size="16" />
     </button>
 
     <Transition name="fold">
@@ -46,7 +41,7 @@ const isJianguoyun = computed(() => {
 
           <ul class="notes">
             <li>这是<strong>应用密码</strong>，不是你的登录密码。它只能读写文件，登不了坚果云网页。</li>
-            <li>随时能在同一个页面<strong>撤销</strong>；撤销后 DoNote 立刻失效。</li>
+            <li>随时能在同一个界面<strong>撤销</strong>；撤销后 DoNote 立刻失效。</li>
             <li>如果开了<strong>微信二次验证</strong>，要先关掉 —— WebDAV 不支持它。</li>
             <li>免费版每月有流量额度（上传 1GB / 下载 3GB），日常记笔记够用。</li>
           </ul>
@@ -54,15 +49,11 @@ const isJianguoyun = computed(() => {
           <div class="links">
             <a class="link" href="https://www.jianguoyun.com/d/home" target="_blank" rel="noreferrer noopener">
               打开坚果云网页版
-              <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-                <path d="M8 16 16 8M9.5 8H16v6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
+              <UiIcon name="arrowUpRight" :size="13" :stroke="1.7" />
             </a>
             <a class="link" href="https://help.jianguoyun.com/?p=2064" target="_blank" rel="noreferrer noopener">
               坚果云官方说明
-              <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-                <path d="M8 16 16 8M9.5 8H16v6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
+              <UiIcon name="arrowUpRight" :size="13" :stroke="1.7" />
             </a>
           </div>
         </template>
@@ -179,7 +170,7 @@ const isJianguoyun = computed(() => {
 
 .m {
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--surface-border);
   font-family: var(--font-mono);
   font-size: 12px;

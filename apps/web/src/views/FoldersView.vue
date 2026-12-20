@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import type { FolderDTO } from '@donote/shared';
-import { DavError, foldersApi } from '@/storage/notes';
+import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
+import { DavError, foldersApi, notesApi } from '@/storage/notes';
 import { useSelectionStore } from '@/stores/selection';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
-import { flattenFolders, pickableFolders } from '@/utils/folder-tree';
+import { flattenMoveTargets, pickableFolders, type MoveTargetRow } from '@/utils/folder-tree';
+import { moveBack, moveFolder, toastWithUndo, type MoveOrigin, type MoveTarget } from '@/services/note-move';
+import UiIcon from '@/components/UiIcon.vue';
+import { buildSidebarRows, sidebarNoteKey, type SidebarRow } from '@/utils/sidebar-tree';
 import { createLatest } from '@/utils/latest';
 import { useLongPress } from '@/utils/long-press';
 import AppHeader from '@/components/AppHeader.vue';
@@ -14,10 +17,16 @@ import AppDialog from '@/components/AppDialog.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
 import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import DeskSkeleton from '@/components/DeskSkeleton.vue';
+import NoteActionMenu from '@/components/NoteActionMenu.vue';
+import { navArea } from '@/utils/overlay-state';
+import EmptyArt from '@/components/EmptyArt.vue';
 
 const router = useRouter();
 const folders = ref<FolderDTO[]>([]);
+const notes = ref<NoteSummaryDTO[]>([]);
 const loading = ref(true);
+let loadedOnce = false;
 const ui = useUiStore();
 const sync = useSyncStore();
 const sel = useSelectionStore();
@@ -46,13 +55,26 @@ const moveTarget = ref<FolderDTO | null>(null);
  */
 const expanded = ref<Set<string>>(new Set());
 
-/** 按 parent_id 组树后再拉平，带缩进层级（与批量移动共用 utils/folder-tree） */
-const rows = computed(() => flattenFolders(folders.value, expanded.value));
+/** 统一树：纯文件夹 + 可嵌套笔记，按展开状态拉平（与侧栏同一套 buildSidebarRows） */
+const rows = computed(() => buildSidebarRows(folders.value, notes.value, expanded.value));
 
-function toggle(id: string): void {
+/** 旧页面目录（page_id 非空）由对应笔记代表，不当作文件夹行/多选目标 */
+const pureFolders = computed(() => folders.value.filter((folder) => folder.page_id == null));
+
+function toggleKey(key: string): void {
   const next = new Set(expanded.value);
-  if (!next.delete(id)) next.add(id);
+  if (!next.delete(key)) next.add(key);
   expanded.value = next;
+}
+
+function toggleRow(row: SidebarRow): void {
+  if (row.kind === 'folder') toggleKey(row.folder.id);
+  else toggleKey(sidebarNoteKey(row.note.id));
+}
+
+/** 兼容旧的 toggle(folderId) 调用（新建文件夹后展开） */
+function toggle(id: string): void {
+  toggleKey(id);
 }
 
 /** 刚把东西放进某个文件夹，就把那一层铺开 —— 否则用户建完/移完看不到自己刚做的事 */
@@ -61,28 +83,24 @@ function expand(id: string | null): void {
   expanded.value = new Set(expanded.value).add(id);
 }
 
-const totalNotes = computed(() => folders.value.reduce((sum, f) => sum + f.note_count, 0));
+const totalNotes = computed(() => notes.value.length);
 
-/**
- * 「移动到…」里可选的目标：排掉自己和自己的整棵子树。
- * 数据层的 `foldersApi.move` 另有同样的拒绝逻辑 —— 这里只是不把死路摆到用户面前，
- * 不是唯一防线。
- */
-const moveOptions = computed(() =>
-  pickableFolders(folders.value, moveTarget.value ? [moveTarget.value.id] : []),
+/** 「移动到…」统一目标树：根 / 纯文件夹 / 笔记，排除自己与整棵子树 */
+const moveTargets = computed<MoveTargetRow[]>(() =>
+  moveTarget.value ? flattenMoveTargets(folders.value, notes.value, [moveTarget.value.id]) : [],
 );
 
 /* ------------------------------ 多选 ------------------------------ */
 
 /** 选中，但只认当前列表里还在的 */
 const selectedIds = computed(() =>
-  folders.value.map((f) => f.id).filter((id) => sel.has(id)),
+  pureFolders.value.map((f) => f.id).filter((id) => sel.has(id)),
 );
-const allIds = computed(() => folders.value.map((f) => f.id));
+const allIds = computed(() => pureFolders.value.map((f) => f.id));
 /** 批量移动的目标：同样要排掉**每一个**选中的文件夹及其子树（单条规则取并集） */
 const batchTargets = computed(() => pickableFolders(folders.value, selectedIds.value));
 const labelOf = (id: string): string =>
-  folders.value.find((f) => f.id === id)?.name ?? '这个文件夹';
+  pureFolders.value.find((f) => f.id === id)?.name ?? '这个文件夹';
 
 /** 长按：一次只可能有一条被按住，所以复用同一个计时器 */
 const pressId = ref('');
@@ -102,8 +120,8 @@ function enterSelect(id: string): void {
 function startSelect(): void {
   if (sel.selecting) return;
   sel.enterSelecting('folders');
-  const first = rows.value[0];
-  if (first) sel.toggle(first.folder.id);
+  const first = rows.value.find((row) => row.kind === 'folder');
+  if (first && first.kind === 'folder') sel.toggle(first.folder.id);
 }
 
 /** 行内菜单里的「选择」：关菜单 + 从这一条开始多选 */
@@ -131,24 +149,45 @@ function openFolder(folder: FolderDTO): void {
 function onRowCapture(event: MouseEvent, folder: FolderDTO): void {
   if ((event.target as HTMLElement | null)?.closest('button')) return;
   const long = press.consume();
-  if (!sel.selecting && !long) return;
+  const mod = event.ctrlKey || event.metaKey;
+  const range = event.shiftKey;
+  if (!sel.selecting && !long && !mod && !range) return;
   event.preventDefault();
   event.stopPropagation();
-  if (sel.selecting && !long) sel.toggle(folder.id);
+  // 长按回调自己已经 enterSelect / toggle 过；这里只负责拦下 RouterLink 跳转
+  if (long) return;
+  if (!sel.selecting) sel.enterSelecting('folders');
+  if (range) sel.selectRange(allIds.value, folder.id);
+  else sel.toggle(folder.id);
 }
 
 const loadLatest = createLatest();
 async function load(): Promise<void> {
   const token = loadLatest.begin();
-  loading.value = true;
+  if (!loadedOnce) loading.value = true;
   try {
-    const res = await foldersApi.list();
+    const [folderRes, noteRes] = await Promise.all([
+      foldersApi.list(),
+      notesApi.list({ limit: 100_000 }),
+    ]);
     if (!loadLatest.isLatest(token)) return;
-    folders.value = res.items;
+    folders.value = folderRes.items;
+    notes.value = noteRes.items;
+    loadedOnce = true;
   } catch {
     if (loadLatest.isLatest(token)) ui.toast('文件夹加载失败');
   } finally {
     if (loadLatest.isLatest(token)) loading.value = false;
+  }
+}
+
+/** 根目录新建笔记 */
+async function createNote(): Promise<void> {
+  try {
+    const res = await notesApi.create({ title: '', content: '' });
+    await router.push(`/notes/${res.note.id}?new=1`);
+  } catch {
+    ui.toast('新建失败，请稍后重试');
   }
 }
 
@@ -190,12 +229,20 @@ async function submitRename(): Promise<void> {
   const target = renameTarget.value;
   const name = renameName.value.trim();
   if (!target || !name) return;
-  busy.value = true;
-  try {
-    await foldersApi.rename(target.id, name);
+  if (name === target.name) {
     renameOpen.value = false;
-    ui.toast('已重命名');
+    return;
+  }
+  busy.value = true;
+  const oldName = target.name;
+  try {
+    const res = await foldersApi.rename(target.id, name);
+    renameOpen.value = false;
     await load();
+    toastWithUndo('已重命名', async () => {
+      await foldersApi.rename(res.folder.id, oldName);
+      await load();
+    });
   } catch {
     ui.toast('重命名失败');
   } finally {
@@ -217,27 +264,34 @@ function openMove(folder: FolderDTO): void {
   moveOpen.value = true;
 }
 
-async function submitMove(parentId: string | null): Promise<void> {
-  const target = moveTarget.value;
-  if (!target) return;
+async function submitMove(target: MoveTarget): Promise<void> {
+  const folder = moveTarget.value;
+  if (!folder) return;
   busy.value = true;
+  const origin: MoveOrigin = folder.parent_note_id
+    ? { kind: 'note', id: folder.parent_note_id }
+    : { kind: 'folder', id: folder.parent_id ?? null };
   try {
-    const res = await foldersApi.move(target.id, parentId);
+    const res = await moveFolder(folder.id, target);
     moveOpen.value = false;
-    expand(parentId);
-    const where = parentId
-      ? (folders.value.find((f) => f.id === parentId)?.name ?? '目标文件夹')
-      : '根目录';
-    // 撞名时查重补过后缀，此时说清楚落盘的名字，别让用户以为没生效
-    ui.toast(
-      res.folder.name === target.name
-        ? `已移动到「${where}」`
-        : `「${where}」已有同名，已存为「${res.folder.name}」`,
-    );
+    if (target.kind === 'folder' && target.id) toggleKey(target.id);
+    const where =
+      target.kind === 'note'
+        ? `「${target.label ?? '笔记'}」`
+        : target.kind === 'folder'
+          ? `「${target.label ?? '文件夹'}」`
+          : '根目录';
     await load();
+    toastWithUndo(
+      res.id !== folder.id || res.targetUpgraded ? `已移动到${where}` : `已移动到${where}`,
+      async () => {
+        await moveBack('folder', res.id, origin);
+        await load();
+      },
+    );
   } catch (err) {
     // 防环等拒绝理由由数据层给出，直接透传
-    ui.toast(err instanceof DavError ? err.message : '移动失败');
+    ui.toast(err instanceof DavError ? err.message : err instanceof Error ? err.message : '移动失败');
   } finally {
     busy.value = false;
   }
@@ -259,18 +313,153 @@ async function submitDelete(): Promise<void> {
   }
 }
 
-onMounted(load);
+/* ------------------------------ 键盘导航（↑/↓ 或 j/k） ------------------------------ */
+
+const kbIndex = ref(-1);
+/** 笔记行 F2 / Delete 复用 NoteActionMenu 对话框 */
+const noteMenu = ref<NoteSummaryDTO | null>(null);
+const noteIntent = ref<'rename' | 'delete' | null>(null);
+const noteIntentSeq = ref(0);
+
+function focusRowAt(index: number): void {
+  if (!rows.value.length) return;
+  const next = Math.max(0, Math.min(rows.value.length - 1, index));
+  kbIndex.value = next;
+  void nextTick(() => {
+    document.querySelector(`[data-kb-row="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function openNoteIntent(note: NoteSummaryDTO, intent: 'rename' | 'delete'): void {
+  noteIntent.value = null;
+  noteMenu.value = note;
+  noteIntent.value = intent;
+  noteIntentSeq.value += 1;
+}
+
+function onNoteMenuOpen(note: NoteSummaryDTO): void {
+  noteIntent.value = null;
+  noteMenu.value = note;
+}
+
+function onNoteMenuClose(): void {
+  noteMenu.value = null;
+  noteIntent.value = null;
+}
+
+function onWindowKey(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && sheetTarget.value) {
+    event.preventDefault();
+    sheetTarget.value = null;
+    return;
+  }
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (sel.selecting) return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod || event.altKey || event.key.toLowerCase() !== 'a') return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+    if (document.querySelector('.mask, .sheet-mask, [role="menu"], [role="dialog"]')) return;
+    if (!allIds.value.length) return;
+    event.preventDefault();
+    sel.enterSelecting('folders');
+    sel.selectAll(allIds.value);
+    return;
+  }
+  if (sel.selecting) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (
+    active &&
+    (active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      active.isContentEditable ||
+      active.closest('.ProseMirror'))
+  ) {
+    return;
+  }
+  if (document.querySelector('.mask, .sheet-mask, [role="menu"], [role="dialog"]')) return;
+  if (navArea.current === 'sidebar') return;
+  const list = rows.value;
+  if (!list.length) return;
+  const key = event.key;
+  if (key === 'ArrowDown' || key === 'j') {
+    event.preventDefault();
+    focusRowAt(kbIndex.value < 0 ? 0 : kbIndex.value + 1);
+  } else if (key === 'ArrowUp' || key === 'k') {
+    event.preventDefault();
+    focusRowAt(kbIndex.value < 0 ? 0 : kbIndex.value - 1);
+  } else if (key === 'Home') {
+    event.preventDefault();
+    focusRowAt(0);
+  } else if (key === 'End') {
+    event.preventDefault();
+    focusRowAt(list.length - 1);
+  } else if (key === 'Enter' && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row) return;
+    event.preventDefault();
+    if (row.kind === 'folder') openFolder(row.folder);
+    else void router.push(`/notes/${row.note.id}`);
+  } else if (key === 'F2' && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row) return;
+    event.preventDefault();
+    if (row.kind === 'folder') openRename(row.folder);
+    else openNoteIntent(row.note, 'rename');
+  } else if ((key === 'Delete' || key === 'Backspace') && kbIndex.value >= 0) {
+    const row = list[kbIndex.value];
+    if (!row) return;
+    event.preventDefault();
+    if (row.kind === 'folder') openDelete(row.folder);
+    else openNoteIntent(row.note, 'delete');
+  } else if (key === 'ArrowRight' && kbIndex.value >= 0 && list[kbIndex.value]?.hasChildren) {
+    const row = list[kbIndex.value];
+    if (!row?.expanded) {
+      event.preventDefault();
+      toggleRow(row);
+    }
+  } else if (key === 'ArrowLeft' && kbIndex.value >= 0 && list[kbIndex.value]?.hasChildren) {
+    const row = list[kbIndex.value];
+    if (row?.expanded) {
+      event.preventDefault();
+      toggleRow(row);
+    }
+  } else if (key === 'Escape' && kbIndex.value >= 0) {
+    kbIndex.value = -1;
+  }
+}
+
+onMounted(() => {
+  void load();
+  window.addEventListener('keydown', onWindowKey);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKey);
+});
 
 /** 缓存层在后台校验出云端有更新，列表跟着刷一次 */
-watch(() => sync.dataVersion, load);
+watch(() => sync.dataVersion, () => {
+  void load();
+  kbIndex.value = -1;
+});
+
+watch(
+  () => rows.value.length,
+  () => {
+    if (kbIndex.value >= rows.value.length) kbIndex.value = rows.value.length - 1;
+  },
+);
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" @pointerenter="navArea.current = 'main'">
     <AppHeader :crumbs="[{ label: '文件夹' }]">
       <template #actions>
         <SelectToggle
-          v-if="!loading && rows.length"
+          v-if="!loading && pureFolders.length"
           :selecting="sel.selecting"
           @start="startSelect"
           @exit="sel.exitSelecting()"
@@ -279,104 +468,113 @@ watch(() => sync.dataVersion, load);
     </AppHeader>
 
     <div class="page-body">
-      <button class="btn-major full" type="button" @click="openCreate(null)">新建文件夹</button>
+      <div class="folder-actions">
+        <button class="btn-major" type="button" @click="createNote">新建笔记</button>
+        <button class="btn-major full" type="button" @click="openCreate(null)">新建文件夹</button>
+      </div>
 
       <p class="section-title">
-        {{ folders.length ? `${folders.length} 个 · ${totalNotes} 篇笔记` : '用文件夹归类笔记' }}
+        {{
+          rows.length
+            ? `${pureFolders.length} 个文件夹 · ${totalNotes} 篇笔记`
+            : '文件夹与笔记'
+        }}
       </p>
 
-      <EmptyState v-if="loading" loading title="加载中" />
+      <DeskSkeleton v-if="loading" kind="rows" :count="4" />
 
-      <EmptyState v-else-if="!folders.length" title="还没有文件夹" hint="文件夹只是一层归类，删除它不会删掉里面的笔记">
-        <template #icon>
-          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-            <path
-              d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3l2 2.5h6A2.5 2.5 0 0 1 20 10v6.5A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linejoin="round"
-            />
-          </svg>
+      <EmptyState v-else-if="!rows.length" title="这里还没有内容" hint="点上面的按钮，新建一篇笔记或用文件夹归类">
+        <template #art>
+          <EmptyArt />
         </template>
       </EmptyState>
 
       <div v-else class="stack list">
-        <div
-          v-for="row in rows"
-          :key="row.folder.id"
-          class="folder-row"
-          :class="{ 'is-selectable': sel.selecting, 'is-selected': sel.has(row.folder.id) }"
-          :style="{ paddingLeft: `calc(var(--sp-2) * 2 + ${row.depth * 18}px)` }"
-          @click.capture="onRowCapture($event, row.folder)"
-          @pointerdown="startPress(row.folder.id, $event)"
-          @pointerup="press.cancel"
-          @pointercancel="press.cancel"
-          @pointerleave="press.cancel"
-        >
-          <button
-            type="button"
-            class="pick"
-            :aria-pressed="sel.has(row.folder.id)"
-            :aria-label="sel.has(row.folder.id) ? '取消选择' : '选择'"
-            @click.stop="onPick(row.folder)"
+        <template v-for="(row, index) in rows" :key="row.kind === 'folder' ? row.folder.id : `n:${row.note.id}`">
+          <div
+            v-if="row.kind === 'folder'"
+            class="folder-row"
+            :class="{
+              'is-selectable': sel.selecting,
+              'is-selected': sel.has(row.folder.id),
+              'is-kb-focus': index === kbIndex,
+            }"
+            :data-kb-row="index"
+            :style="{ paddingLeft: `calc(var(--sp-2) * 2 + ${row.depth * 18}px)` }"
+            @click.capture="onRowCapture($event, row.folder)"
+            @pointerdown="startPress(row.folder.id, $event)"
+            @pointerup="press.cancel"
+            @pointercancel="press.cancel"
+            @pointerleave="press.cancel"
           >
-            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-              <path
-                d="m5 12.5 4.5 4.5L19 7.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.6"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+            <button
+              type="button"
+              class="pick"
+              :aria-pressed="sel.has(row.folder.id)"
+              :aria-label="sel.has(row.folder.id) ? '取消选择' : '选择'"
+              @click.stop="onPick(row.folder)"
+            >
+              <UiIcon name="check" :size="14" :stroke="2.4" />
+            </button>
 
-          <button
-            v-if="row.hasChildren"
-            class="twist"
-            type="button"
-            :aria-expanded="expanded.has(row.folder.id)"
-            :aria-label="expanded.has(row.folder.id) ? '折叠' : '展开'"
-            @pointerdown.stop
-            @click.stop="toggle(row.folder.id)"
-          >
-            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-              <path
-                d="m9 6 6 6-6 6"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
-          <!-- 叶子也占同样宽的一格，名字才对得齐 -->
-          <span v-else class="twist" aria-hidden="true" />
+            <button
+              v-if="row.hasChildren"
+              class="twist"
+              type="button"
+              :aria-expanded="row.expanded"
+              :aria-label="row.expanded ? '折叠' : '展开'"
+              @pointerdown.stop
+              @click.stop="toggleRow(row)"
+            >
+              <UiIcon name="chevron" :size="14" :stroke="2" />
+            </button>
+            <span v-else class="twist" aria-hidden="true" />
 
-          <!--
-            与侧栏树同一口径：目录里有 index.md 时它是一个**页面**（📄，点开进笔记详情）；
-            没有 index.md 的才是普通文件夹（📁，进文件夹详情）。
-          -->
-          <RouterLink
-            class="folder-link"
-            :to="row.folder.page_id ? `/notes/${row.folder.page_id}` : `/folders/${row.folder.id}`"
+            <RouterLink class="folder-link" :to="`/folders/${row.folder.id}`">
+              <span class="folder-name">📁 {{ row.folder.name }}</span>
+              <span class="folder-count mono">{{ row.folder.note_count }}</span>
+            </RouterLink>
+            <button class="folder-more" type="button" aria-label="更多" @click="sheetTarget = row.folder">
+              <UiIcon name="more" :size="18" />
+            </button>
+          </div>
+
+          <div
+            v-else
+            class="folder-row note-row"
+            :class="{ 'is-kb-focus': index === kbIndex }"
+            :data-kb-row="index"
+            :style="{ paddingLeft: `calc(var(--sp-2) * 2 + ${row.depth * 18}px)` }"
           >
-            <span class="folder-name">{{ row.folder.page_id ? '📄' : '📁' }} {{ row.folder.name }}</span>
-            <span class="folder-count mono">{{ row.folder.note_count }}</span>
-          </RouterLink>
-          <button class="folder-more" type="button" aria-label="更多" @click="sheetTarget = row.folder">
-            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-              <circle cx="5" cy="12" r="1.6" fill="currentColor" />
-              <circle cx="12" cy="12" r="1.6" fill="currentColor" />
-              <circle cx="19" cy="12" r="1.6" fill="currentColor" />
-            </svg>
-          </button>
-        </div>
+            <button
+              v-if="row.hasChildren"
+              class="twist"
+              type="button"
+              :aria-expanded="row.expanded"
+              :aria-label="row.expanded ? '折叠' : '展开'"
+              @click.stop="toggleRow(row)"
+            >
+              <UiIcon name="chevron" :size="14" :stroke="2" />
+            </button>
+            <span v-else class="twist" aria-hidden="true" />
+            <RouterLink class="folder-link note-link" :to="`/notes/${row.note.id}`">
+              <span class="folder-name">{{ row.note.title }}</span>
+              <span v-if="(row.note.child_note_count ?? 0) > 0" class="note-child">
+                {{ row.note.child_note_count }} 篇子笔记
+              </span>
+            </RouterLink>
+          </div>
+        </template>
       </div>
     </div>
+
+    <NoteActionMenu
+      :note="noteMenu"
+      :intent="noteIntent"
+      :intent-seq="noteIntentSeq"
+      @close="onNoteMenuClose"
+      @done="load"
+    />
 
     <BatchToolbar
       v-if="sel.selecting && sel.source === 'list'"
@@ -395,14 +593,6 @@ watch(() => sync.dataVersion, load);
           <div class="sheet glass">
             <p class="sheet-title">{{ sheetTarget.name }}</p>
             <button type="button" class="sheet-item" @click="selectFromSheet(sheetTarget)">选择</button>
-            <button
-              v-if="sheetTarget.page_id"
-              type="button"
-              class="sheet-item"
-              @click="openFolder(sheetTarget)"
-            >
-              查看文件夹内容
-            </button>
             <button type="button" class="sheet-item" @click="openCreate(sheetTarget.id)">新建子文件夹</button>
             <button type="button" class="sheet-item" @click="openRename(sheetTarget)">重命名</button>
             <button type="button" class="sheet-item" @click="openMove(sheetTarget)">移动到…</button>
@@ -421,7 +611,14 @@ watch(() => sync.dataVersion, load);
       @close="createOpen = false"
       @confirm="submitCreate"
     >
-      <input v-model="createName" class="dialog-input" type="text" placeholder="文件夹名称" maxlength="60" />
+      <input
+        v-model="createName"
+        class="dialog-input"
+        type="text"
+        placeholder="文件夹名称"
+        maxlength="60"
+        @keyup.enter="submitCreate"
+      />
     </AppDialog>
 
     <AppDialog
@@ -432,7 +629,13 @@ watch(() => sync.dataVersion, load);
       @close="renameOpen = false"
       @confirm="submitRename"
     >
-      <input v-model="renameName" class="dialog-input" type="text" maxlength="60" />
+      <input
+        v-model="renameName"
+        class="dialog-input"
+        type="text"
+        maxlength="60"
+        @keyup.enter="submitRename"
+      />
     </AppDialog>
 
     <AppDialog
@@ -459,17 +662,29 @@ watch(() => sync.dataVersion, load);
     >
       <div class="folder-list">
         <button
-          v-for="row in [{ folder: null, depth: 0 }, ...moveOptions]"
-          :key="row.folder ? row.folder.id : '__root__'"
           type="button"
           class="folder-pick"
-          :data-id="row.folder ? row.folder.id : '__root__'"
+          data-kind="root"
           :disabled="busy"
-          :style="{ paddingLeft: `calc(var(--sp-2) + ${row.depth * 18}px)` }"
-          @click="submitMove(row.folder ? row.folder.id : null)"
+          @click="submitMove({ kind: 'root', id: null, label: '根目录' })"
         >
-          <template v-if="row.folder">{{ row.folder.page_id ? '📄' : '📁' }} {{ row.folder.name }}</template>
-          <template v-else>根目录</template>
+          <span class="target-row"><UiIcon name="home" :size="16" /><span>根目录</span></span>
+        </button>
+        <button
+          v-for="row in moveTargets"
+          :key="`${row.kind}:${row.id}`"
+          type="button"
+          class="folder-pick"
+          :data-kind="row.kind"
+          :data-id="row.id"
+          :disabled="busy"
+          @click="submitMove({ kind: row.kind, id: row.id, label: row.label })"
+        >
+          <span class="target-row" :style="{ paddingLeft: `calc(${row.depth * 16}px)` }">
+            <UiIcon :name="row.kind === 'folder' ? 'folder' : 'note'" :size="16" />
+            <span class="target-label">{{ row.label }}</span>
+            <span class="target-kind">{{ row.kind === 'folder' ? '文件夹' : '笔记' }}</span>
+          </span>
         </button>
       </div>
     </AppDialog>
@@ -477,8 +692,46 @@ watch(() => sync.dataVersion, load);
 </template>
 
 <style scoped>
+.folder-actions {
+  display: flex;
+  gap: var(--sp-1);
+}
+
 .btn-major.full {
-  width: 100%;
+  flex: 1 1 auto;
+}
+
+.target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.target-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-kind {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0.75;
+}
+
+.note-row .note-link {
+  gap: var(--sp-1);
+}
+
+.note-row .note-child {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0.85;
 }
 
 .list {
@@ -489,6 +742,9 @@ watch(() => sync.dataVersion, load);
   position: relative;
   display: flex;
   align-items: center;
+  /* 0.4.29 大库渲染优化：视口外行不参与布局/绘制（含子项缩进时用估算高度占位） */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 46px;
   border-radius: var(--r-lg);
   background: var(--surface);
   border: 1px solid var(--surface-border);
@@ -517,7 +773,7 @@ watch(() => sync.dataVersion, load);
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  border-radius: var(--r-xs);
   border: 1.5px solid var(--surface-border);
   background: var(--surface);
   color: transparent;
@@ -623,6 +879,10 @@ button.twist:hover {
   background: var(--surface);
   border: 1px solid var(--surface-border);
   font-size: 15px;
+}
+.dialog-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .tip {

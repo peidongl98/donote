@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { NoteSummaryDTO } from '@donote/shared';
+import { useRoute, useRouter } from 'vue-router';
 import { DavError, decodeId, notesApi } from '@/storage/notes';
 import { useEditingStore } from '@/stores/editing';
 import { useUiStore } from '@/stores/ui';
 import { runOptimistic } from '@/services/optimistic';
+import { moveBack, moveNote, toastWithUndo, type MoveOrigin, type MoveTarget } from '@/services/note-move';
+import { restoreDeletedPaths } from '@/services/trash-undo';
 import AppDialog from '@/components/AppDialog.vue';
 import MoveDialog from '@/components/MoveDialog.vue';
 
@@ -18,32 +21,87 @@ import MoveDialog from '@/components/MoveDialog.vue';
  */
 const props = defineProps<{
   note: NoteSummaryDTO | null;
+  /** 键盘导航直接触发某个动作（F2=重命名 / Delete=删除确认），不显示动作菜单 */
+  intent?: 'rename' | 'delete' | null;
+  intentSeq?: number;
 }>();
 
 const emit = defineEmits<{ close: []; done: []; select: [note: NoteSummaryDTO] }>();
 
 const ui = useUiStore();
 const editing = useEditingStore();
+const route = useRoute();
+const router = useRouter();
 
 const renameOpen = ref(false);
 const renameName = ref('');
 const moveOpen = ref(false);
 const deleteOpen = ref(false);
 const busy = ref(false);
+/** 键盘直接唤起重命名/删除时，不显示底部动作菜单，只弹对应对话框 */
+const sheetShown = ref(true);
 
 /** 这篇正在编辑中（详情页开着它），重命名 / 移动 / 删除先禁掉 */
 const locked = computed(() => Boolean(props.note) && editing.editingNoteId === props.note?.id);
 
+/** 动作菜单开着时 Esc 关菜单（重命名 / 移动 / 删除对话框开着时交给它们自己处理） */
+function onSheetKey(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return;
+  if (renameOpen.value || moveOpen.value || deleteOpen.value) return;
+  e.preventDefault();
+  emit('close');
+}
+
+function applyIntent(): void {
+  const note = props.note;
+  if (!note) {
+    sheetShown.value = true;
+    return;
+  }
+  if (props.intent === 'rename') {
+    renameName.value = note.title;
+    sheetShown.value = false;
+    renameOpen.value = true;
+  } else if (props.intent === 'delete') {
+    sheetShown.value = false;
+    deleteOpen.value = true;
+  } else {
+    sheetShown.value = true;
+  }
+}
+
 watch(
   () => props.note,
   (next) => {
-    if (next) renameName.value = next.title;
+    if (next) {
+      renameName.value = next.title;
+      applyIntent();
+      window.addEventListener('keydown', onSheetKey);
+    } else {
+      window.removeEventListener('keydown', onSheetKey);
+      sheetShown.value = true;
+    }
   },
 );
 
-/** 收尾：提示 + 让父级刷新 + 关掉菜单 */
-function finish(message: string): void {
-  ui.toast(message);
+watch(
+  () => props.intentSeq,
+  () => {
+    if (props.note) applyIntent();
+  },
+);
+
+watch([renameOpen, moveOpen, deleteOpen], ([r, m, d]) => {
+  if (!r && !m && !d && !sheetShown.value) {
+    sheetShown.value = true;
+    emit('close');
+  }
+});
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onSheetKey));
+
+/** 收尾：让父级刷新 + 关掉菜单（toast 由调用方决定是否带撤销） */
+function closeMenu(): void {
   emit('done');
   emit('close');
 }
@@ -57,10 +115,16 @@ async function submitRename(): Promise<void> {
     return;
   }
   busy.value = true;
+  const oldTitle = note.title;
   try {
-    await notesApi.update(note.id, { title: name });
+    const res = await notesApi.update(note.id, { title: name });
     renameOpen.value = false;
-    finish('已重命名');
+    emit('done');
+    emit('close');
+    toastWithUndo('已重命名', async () => {
+      await notesApi.update(res.note.id, { title: oldTitle });
+      emit('done');
+    });
   } catch (err) {
     ui.toast(err instanceof DavError ? err.message : '重命名失败');
   } finally {
@@ -70,6 +134,32 @@ async function submitRename(): Promise<void> {
 
 function openMove(): void {
   moveOpen.value = true;
+}
+
+/** 新建子笔记：普通单文件笔记首次有子项时静默升级，id 变则同步当前路由 */
+async function newChildNote(): Promise<void> {
+  const note = props.note;
+  if (!note || busy.value) return;
+  busy.value = true;
+  try {
+    const res = await notesApi.createChild(note.id, {});
+    const parentId = res.parent.id;
+    if (
+      res.parent.upgraded &&
+      route.name === 'note' &&
+      String(route.params.id ?? '') === note.id
+    ) {
+      await router.replace(`/notes/${parentId}`);
+    }
+    ui.toast('已创建子笔记');
+    emit('done');
+    emit('close');
+    await router.push(`/notes/${res.note.id}?new=1`);
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '新建子笔记失败，请稍后重试');
+  } finally {
+    busy.value = false;
+  }
 }
 
 /**
@@ -82,16 +172,29 @@ function pick(): void {
   if (props.note) emit('select', props.note);
 }
 
-async function moveTo(folderId: string | null): Promise<void> {
+async function moveTo(target: MoveTarget): Promise<void> {
   const note = props.note;
   if (!note) return;
   busy.value = true;
+  const origin: MoveOrigin = note.parent_note_id
+    ? { kind: 'note', id: note.parent_note_id }
+    : { kind: 'folder', id: note.folder_id ?? null };
   try {
-    await notesApi.update(note.id, { folder_id: folderId });
+    const res = await moveNote(note.id, target);
     moveOpen.value = false;
-    finish(folderId ? '已移动' : '已移到未归类');
-  } catch {
-    ui.toast('移动失败');
+    closeMenu();
+    const where =
+      target.kind === 'note'
+        ? `「${target.label ?? '笔记'}」`
+        : target.kind === 'folder'
+          ? `「${target.label ?? '文件夹'}」`
+          : '未归类';
+    toastWithUndo(`已移动到${where}`, async () => {
+      await moveBack('note', res.id, origin);
+      emit('done');
+    });
+  } catch (err) {
+    ui.toast(err instanceof Error ? `移动失败：${err.message}` : '移动失败');
   } finally {
     busy.value = false;
   }
@@ -104,22 +207,33 @@ function softDelete(): void {
   runOptimistic({
     paths: [decodeId(note.id)],
     run: () => notesApi.remove(note.id),
+    done: '已移入回收站',
     fail: '删除失败，条目已恢复',
+    undo: () => restoreDeletedPaths([decodeId(note.id)]),
   });
-  finish('已移入回收站');
+  emit('done');
+  emit('close');
 }
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="sheet">
-      <div v-if="note" class="sheet-mask" @click.self="emit('close')">
+      <div v-if="note && sheetShown" class="sheet-mask" @click.self="emit('close')">
         <div class="sheet glass">
           <p class="sheet-title">{{ note.title }}</p>
 
           <p v-if="locked" class="sheet-lock">这篇笔记正在编辑中，先离开编辑页再来操作</p>
 
           <button type="button" class="sheet-item" :disabled="busy" @click="pick">选择</button>
+          <button
+            type="button"
+            class="sheet-item"
+            :disabled="locked || busy"
+            @click="newChildNote"
+          >
+            新建子笔记
+          </button>
           <button
             type="button"
             class="sheet-item"
@@ -172,6 +286,7 @@ function softDelete(): void {
 
   <MoveDialog
     :open="moveOpen"
+    :exclude-ids="note ? [note.id] : []"
     :busy="busy"
     @close="moveOpen = false"
     @pick="moveTo"

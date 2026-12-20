@@ -849,22 +849,22 @@ watch(
 
 /* 形状只改外形，不改尺寸 —— 尺寸一变，摆好的位置就全乱了 */
 .node.is-round {
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .node.is-stadium {
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border-left-width: 6px;
   border-right-width: 6px;
 }
 
 .node.is-diamond {
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   transform: rotate(0deg) scale(0.92);
 }
 
 .node.is-circle {
-  border-radius: 50%;
+  border-radius: var(--r-pill);
 }
 
 .node.is-hex {
@@ -878,7 +878,7 @@ watch(
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   background: var(--surface);
   border: 1px solid var(--surface-border);
   clip-path: polygon(16% 0, 84% 0, 100% 50%, 84% 100%, 16% 100%, 0 50%);
@@ -924,7 +924,7 @@ watch(
   width: 11px;
   height: 11px;
   margin-top: -5.5px;
-  border-radius: 50%;
+  border-radius: var(--r-pill);
   background: var(--surface);
   border: 1.5px solid var(--accent);
   opacity: 0.35;
@@ -937,7 +937,7 @@ watch(
   content: '';
   position: absolute;
   inset: -14px;
-  border-radius: 50%;
+  border-radius: var(--r-pill);
 }
 
 .node:hover .port,

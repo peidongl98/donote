@@ -9,6 +9,7 @@ import { installTauriBridge } from './storage/tauri';
 import { installHarmonyBridge } from './storage/harmony';
 import { markTouchDevice } from './storage/transport';
 import { installExternalLinks } from './utils/open-external';
+import { installEdgeFade } from './mobile/edge-fade';
 
 import './styles/tokens.css';
 import './styles/base.css';
@@ -37,7 +38,10 @@ installExternalLinks();
 useThemeStore().init();
 
 // 移动端偏好（惯用手 / 触感）：挂载前套上 <html> 状态，并登记鸿蒙壳的左右手回调
-if (__MOBILE__) useMobilePrefsStore().init();
+if (__MOBILE__) {
+  useMobilePrefsStore().init();
+  installEdgeFade();
+}
 
 // 先从本机凭据恢复连接态，再放行路由，避免已连接用户闪一下连接页
 const webdav = useWebdavStore();

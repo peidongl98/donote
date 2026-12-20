@@ -22,6 +22,8 @@ interface DoNoteAndroidBridge {
   imeHeight?: () => string;
   /** 系统栏图标是否要用浅色 —— 跟着应用主题走，不跟系统深浅走 */
   setDarkTheme?: (dark: boolean) => void;
+  /** 同步把 base64 文件落进系统下载目录（Download/DoNote/<name>）；返回 saved[:路径] / error:原因 */
+  saveFile?: (name: string, dataB64: string) => string;
 }
 
 /**

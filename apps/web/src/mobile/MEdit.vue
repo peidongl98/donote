@@ -9,24 +9,40 @@
  * 所以 Markdown 语法、表格、公式、图片、`[[…]]` 链接的行为和桌面完全一致，
  * 不同的只是「怎么够得着这些命令」。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { decodeId, notesApi } from '@/storage/notes';
+import { DavError, decodeId, notesApi } from '@/storage/notes';
 import { lookupTitle } from '@/utils/note-title';
 import { createLatest } from '@/utils/latest';
 import { useUiStore } from '@/stores/ui';
+import { useSyncStore } from '@/stores/sync';
 import { pickImage } from '@/services/pick-image';
 import { uploadAttachment } from '@/services/attachments';
-import { runOptimistic } from '@/services/optimistic';
+import { copyText } from '@/services/share-note';
+import {
+  getConflict,
+  listConflicts,
+  type ConflictDetail,
+  type ConflictResolveAction,
+  type ConflictSnapshot,
+} from '@/services/conflicts';
+import { resolveConflictDetailed } from './conflict-resolve';
+import { mergeNoteContent } from './merge-content';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
+import { haptic } from './haptic';
 import { nativeIme, syncNativeIme } from './keyboard';
+import { readerVars, reloadReaderPrefs } from './reader-prefs';
 import {
+  addColAfter,
+  addRowAfter,
   insertHr,
   insertMath,
   insertTable,
   insertWikilink,
   redo,
+  removeCol,
+  removeRow,
   setHeading,
   toggleBlockquote,
   toggleBulletList,
@@ -38,8 +54,12 @@ import {
 import type { Editor } from '@milkdown/kit/core';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MSharePanel from './MSharePanel.vue';
+import MImageViewer from './MImageViewer.vue';
+import MConflictSheet from './MConflictSheet.vue';
+import MIcon from './MIcon.vue';
 import MOffline from './MOffline.vue';
 import { isOfflineError } from './offline';
+import { deleteWithUndo, restoreOrigins } from './undo';
 
 const route = useRoute();
 const router = useRouter();
@@ -58,11 +78,41 @@ const status = ref<'idle' | 'saving' | 'saved'>('idle');
 const loading = ref(true);
 /** 打开失败的原因：offline = 本机没副本且连不上；other = 其他错误 */
 const loadError = ref<'' | 'offline' | 'other'>('');
+/** 这篇是不是刚从「新建」进来（路由带 ?new=1）：没动过的默认空草稿退出时不保存 */
+const freshDraft = ref(route.query.new === '1');
 
 const editorRef = ref<InstanceType<typeof NoteEditor> | null>(null);
 const commands = computed(() => editorRef.value?.state);
 
 const ed = (): Editor | null => editorRef.value?.getEditor() ?? null;
+
+const sync = useSyncStore();
+const bodyEl = ref<HTMLElement | null>(null);
+
+/* 冲突快照（无感提示 + 对比抽屉） */
+const conflicts = ref<ConflictSnapshot[]>([]);
+const conflict = computed(() => conflicts.value[0] ?? null);
+const compareOpen = ref(false);
+const activeConflict = ref<ConflictDetail | null>(null);
+const resolving = ref(false);
+
+/* 图片灯箱 */
+const lightboxOpen = ref(false);
+const lightboxImages = ref<string[]>([]);
+const lightboxIndex = ref(0);
+
+/* 外部合并 / 重载：编辑器不 watch modelValue，外部换正文时用 key 重建编辑器 */
+const editorEpoch = ref(0);
+const externalPending = ref(false);
+const externalCheckLatest = createLatest();
+/** 编辑器当前文本所基于的、已落盘的版本（三路合并的共同基线） */
+let baseContent = '';
+let baseTitle = '';
+/** 最近一次读到的本地副本（后台自动合并后的版本）；保存前用它做三路合并，避免触发额外远端校验 */
+let knownStored = { title: '', content: '' };
+let lastInputAt = 0;
+let mergeHintShown = false;
+let externalTimer: ReturnType<typeof setTimeout> | null = null;
 
 /* ------------------------------ 读取 ------------------------------ */
 
@@ -91,15 +141,32 @@ async function load(keepPlaceholder = false): Promise<void> {
     if (!loadLatest.isLatest(token)) return;
     title.value = res.note.title;
     content.value = res.note.content;
+    baseContent = res.note.content;
+    baseTitle = res.note.title;
+    knownStored = { title: res.note.title, content: res.note.content };
+    lastInputAt = 0;
+    mergeHintShown = false;
+    externalPending.value = false;
+    if (externalTimer) {
+      clearTimeout(externalTimer);
+      externalTimer = null;
+    }
     loadError.value = '';
   } catch (err) {
     if (!loadLatest.isLatest(token)) return;
     title.value = '';
     content.value = '';
+    baseContent = '';
+    baseTitle = '';
+    knownStored = { title: '', content: '' };
     dirty = false;
+    externalPending.value = false;
     loadError.value = isOfflineError(err) ? 'offline' : 'other';
   } finally {
-    if (loadLatest.isLatest(token)) loading.value = false;
+    if (loadLatest.isLatest(token)) {
+      loading.value = false;
+      void refreshConflicts();
+    }
   }
   if (!loadError.value) void loadIndex();
 }
@@ -131,23 +198,54 @@ async function flush(): Promise<void> {
   dirty = false;
   saving = true;
   status.value = 'saving';
-  const sentTitle = title.value;
+  const sentTitleInput = title.value;
+  const localSnapshot = content.value;
+  const localTitle = title.value.trim() || '无标题笔记';
+  const baseSnap = baseContent;
+  const baseTitleSnap = baseTitle;
+  let sendTitle = localTitle;
+  let sendContent = localSnapshot;
+  let mergedRemote = false;
   try {
-    const res = await notesApi.update(noteId.value, {
-      title: title.value.trim() || '无标题笔记',
-      content: content.value,
-    });
+    /*
+     * 保存前对齐最近一次读到的本地副本（checkExternalEdit 在 dataVersion 变化时更新 knownStored，
+     * 后台自动合并进来的对方段落就在里面）：若副本已不是我们编辑所基于的基线，就做一次三路合并。
+     * 这里不再调用 notesApi.get —— 那会顺带触发后台指纹校验，恰好撞上尚未处理的远端新版时
+     * 会把副本换成远端版并改写 etag，反而让这次整篇 update 误判「云端没变」而盖掉对方段落。
+     */
+    if (knownStored.title && knownStored.title !== baseTitleSnap && localTitle === baseTitleSnap) {
+      sendTitle = knownStored.title;
+    }
+    if (knownStored.content && knownStored.content !== baseSnap && knownStored.content !== localSnapshot) {
+      const merged = mergeNoteContent(baseSnap, localSnapshot, knownStored.content);
+      if (merged.clean && merged.text !== localSnapshot) {
+        sendContent = merged.text;
+        mergedRemote = true;
+      }
+    }
+    const res = await notesApi.update(noteId.value, { title: sendTitle, content: sendContent });
+    knownStored = { title: sendTitle, content: sendContent };
+    /*
+     * 编辑器里显示的仍是 localSnapshot：基线保持它，后续再输入时三路合并以它为共同祖先，
+     * 不会把刚合并进来的对方段落当成「本地删掉了」；空闲后由 applyExternalEdit 把合并版载入。
+     */
+    baseContent = mergedRemote ? localSnapshot : sendContent;
+    baseTitle = sendTitle;
+    mergeHintShown = false;
     if (res.note) {
       // 文件名非法字符被替换 / 查重补了后缀：输入框显示落盘的最终标题
-      if (title.value === sentTitle && res.note.title !== title.value) title.value = res.note.title;
+      if (title.value === sentTitleInput && res.note.title !== title.value) title.value = res.note.title;
       // 改标题会连带改文件名（也就是路由 id），不跟上就会继续往旧路径写
       if (res.note.id !== noteId.value) {
         noteId.value = res.note.id;
         await router.replace(`/m/edit/${res.note.id}`);
       }
-      if (res.note.title !== sentTitle) void loadIndex();
+      if (res.note.title !== sendTitle) void loadIndex();
     }
     status.value = 'saved';
+    externalPending.value = false;
+    // 把已合并 / 另一端的新版载入编辑器（若其间又输入了，等下一次空闲或下一次保存再合并）
+    scheduleExternalCheck(mergedRemote ? 420 : 280);
   } catch {
     dirty = true;
     status.value = 'idle';
@@ -159,6 +257,80 @@ async function flush(): Promise<void> {
       void flush();
     }
   }
+}
+
+/* ------------------------------ 外部合并 / 重载（不打断输入） ------------------------------ */
+
+function scheduleExternalCheck(delay = 0): void {
+  if (removed || loading.value || loadError.value) return;
+  if (externalTimer) clearTimeout(externalTimer);
+  externalTimer = setTimeout(() => {
+    externalTimer = null;
+    void checkExternalEdit();
+  }, Math.max(0, delay));
+}
+
+/** 空闲时静默载入外部新版：换 key 重建编辑器（NoteEditor 有意不 watch modelValue），不闪骨架 */
+async function applyExternalEdit(next: { title: string; content: string }): Promise<void> {
+  if (loading.value || loadError.value || saving || pending || dirty || timer !== null) return;
+  if (next.title === title.value && next.content === content.value) {
+    baseContent = next.content;
+    baseTitle = next.title;
+    return;
+  }
+  title.value = next.title;
+  content.value = next.content;
+  baseContent = next.content;
+  baseTitle = next.title;
+  knownStored = { title: next.title, content: next.content };
+  lastInputAt = 0;
+  mergeHintShown = false;
+  externalPending.value = false;
+  editorEpoch.value += 1;
+  status.value = 'saved';
+  await nextTick();
+  ui.toast('已载入另一端的修改', 2000);
+}
+
+async function checkExternalEdit(): Promise<void> {
+  if (removed || loading.value || loadError.value) return;
+  const token = externalCheckLatest.begin();
+  const cur = noteId.value;
+  if (!cur) return;
+  let latest: { title: string; content: string };
+  try {
+    const res = await notesApi.get(cur);
+    latest = { title: res.note.title, content: res.note.content };
+  } catch {
+    return;
+  }
+  if (!externalCheckLatest.isLatest(token) || removed || loading.value || loadError.value || noteId.value !== cur) return;
+  // 无论是否要刷新界面，都把最新本地副本记下来供下次保存前三路合并用（合并在进行中时立刻可得）
+  knownStored = { title: latest.title, content: latest.content };
+  if (latest.title === title.value && latest.content === content.value) {
+    baseContent = latest.content;
+    baseTitle = latest.title;
+    externalPending.value = false;
+    return;
+  }
+  const busyEditing = dirty || saving || pending || timer !== null;
+  if (busyEditing) {
+    // 正在输入 / 有未保存改动：不打断。提示一次，保存时由 flush 三路合并保留对方段落
+    externalPending.value = true;
+    if (!mergeHintShown) {
+      mergeHintShown = true;
+      ui.toast('另一端的修改已合并，保存时会一并保留', 2200);
+    }
+    return;
+  }
+  // 刚停下输入的一小段宽限：避免用户马上继续打字时被重建编辑器/挪光标打断
+  const idleFor = Date.now() - lastInputAt;
+  if (idleFor < 1400) {
+    externalPending.value = true;
+    scheduleExternalCheck(1400 - idleFor + 60);
+    return;
+  }
+  await applyExternalEdit(latest);
 }
 
 function schedule(): void {
@@ -178,12 +350,20 @@ function schedule(): void {
  */
 function editTitle(event: Event): void {
   title.value = (event.target as HTMLInputElement).value;
-  if (!loading.value && !loadError.value) schedule();
+  if (!loading.value && !loadError.value) {
+    lastInputAt = Date.now();
+    if (mergeHintShown) mergeHintShown = false; // 继续输入后允许下一次再提示
+    schedule();
+  }
 }
 
 function editContent(next: string): void {
   content.value = next;
-  if (!loading.value && !loadError.value) schedule();
+  if (!loading.value && !loadError.value) {
+    lastInputAt = Date.now();
+    if (mergeHintShown) mergeHintShown = false;
+    schedule();
+  }
 }
 
 /* ------------------------------ 键盘让位 ------------------------------ */
@@ -235,6 +415,7 @@ const shareOpen = ref(false);
 const shareTitle = ref('');
 const shareContent = ref('');
 const moreItems = computed<SheetItem[]>(() => [
+  { key: 'newChild', label: '新建子笔记' },
   { key: 'undo', label: '撤销' },
   { key: 'redo', label: '重做' },
   { key: 'hr', label: '分割线' },
@@ -247,10 +428,28 @@ const moreItems = computed<SheetItem[]>(() => [
   { key: 'delete', label: '删除这篇笔记', danger: true },
 ]);
 
+/** 新建子笔记：先落盘当前笔记；父笔记若升级成页面形态，先同步父路由 id 再进新子笔记 */
+async function createChildNote(): Promise<void> {
+  await flush();
+  try {
+    const parentId = noteId.value;
+    const res = await notesApi.createChild(parentId);
+    if (res.parent.upgraded && res.parent.id !== noteId.value) {
+      noteId.value = res.parent.id;
+      await router.replace(`/m/edit/${res.parent.id}`);
+    }
+    await router.push(`/m/edit/${res.note.id}?new=1`);
+  } catch (err) {
+    ui.toast(err instanceof DavError ? err.message : '新建子笔记失败，稍后再试');
+  }
+}
+
 async function onMore(key: string): Promise<void> {
   more.value = false;
   const editor = ed();
-  if (key === 'undo') undo(editor);
+  if (key === 'newChild') {
+    await createChildNote();
+  } else if (key === 'undo') undo(editor);
   else if (key === 'redo') redo(editor);
   else if (key === 'hr') insertHr(editor);
   else if (key === 'code') toggleCodeBlock(editor, commands.value?.codeBlock ?? false);
@@ -272,13 +471,15 @@ async function onMore(key: string): Promise<void> {
       clearTimeout(timer);
       timer = null;
     }
-    runOptimistic({
-      paths: [decodeId(noteId.value)],
-      run: () => notesApi.remove(noteId.value),
-      done: '已移入回收站',
+    const rel = decodeId(noteId.value);
+    const targetId = noteId.value;
+    void router.replace('/m');
+    deleteWithUndo({
+      paths: [rel],
+      run: () => notesApi.remove(targetId),
       fail: '删除失败，条目已恢复',
+      undo: () => restoreOrigins([rel]),
     });
-    await router.replace('/m');
   }
 }
 
@@ -309,16 +510,257 @@ async function createNote(name: string): Promise<void> {
   }
 }
 
+/* ------------------------------ 冲突：提示条 + 对比抽屉 ------------------------------ */
+
+const conflictLatest = createLatest();
+async function refreshConflicts(): Promise<void> {
+  const token = conflictLatest.begin();
+  const cur = noteId.value;
+  if (!cur) return;
+  const list = await listConflicts(cur);
+  if (!conflictLatest.isLatest(token)) return;
+  conflicts.value = list.filter((c) => !c.note_id || c.note_id === cur);
+}
+
+async function openCompare(): Promise<void> {
+  const first = conflict.value;
+  if (!first) return;
+  try {
+    const detail = await getConflict(first.id);
+    activeConflict.value = detail ?? {
+      id: first.id,
+      note_id: first.note_id,
+      note_title: first.note_title || title.value,
+      created_at: first.created_at,
+      title: first.title || first.note_title || title.value,
+      content: '',
+    };
+  } catch {
+    ui.toast('读取另一端版本失败，请稍后重试');
+    return;
+  }
+  compareOpen.value = true;
+  haptic(4);
+}
+
+function closeCompare(): void {
+  if (resolving.value) return;
+  compareOpen.value = false;
+  activeConflict.value = null;
+}
+
+async function resolveActive(action: ConflictResolveAction): Promise<void> {
+  const snap = activeConflict.value ?? conflict.value;
+  if (!snap || resolving.value) return;
+  resolving.value = true;
+  try {
+    if (action === 'keep-local') {
+      // 保留我的：先把当前编辑落盘，再让数据层按本地为准解决
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      await flush();
+    } else if (action === 'adopt-remote') {
+      // 采用对方：本地还没保存的改动作废，解决后重新读入正文
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      dirty = false;
+      status.value = 'idle';
+    }
+    // 数据层在 adopt-remote 时返回解决后的 note id（对方标题不同会改名换 id）
+    const outcome = await resolveConflictDetailed(snap.id, action);
+    compareOpen.value = false;
+    activeConflict.value = null;
+    haptic(8);
+    if (action === 'adopt-remote') {
+      const nextId = outcome.noteId;
+      if (nextId && nextId !== noteId.value) {
+        // 先同步 noteId 再 replace：路由 watcher 见 id 相同不会把刚读的新篇当换篇；随后自己 load
+        noteId.value = nextId;
+        await router.replace(`/m/edit/${nextId}`);
+      }
+      await load();
+      ui.toast('已采用另一端的版本');
+    } else if (action === 'keep-local') {
+      await load();
+      ui.toast('已保留我的版本');
+    } else {
+      ui.toast('已忽略这条提示', 1800);
+    }
+    sync.bumpData();
+    await refreshConflicts();
+  } catch (err) {
+    ui.toast(err instanceof Error && err.message ? err.message : '处理失败，请稍后重试');
+  } finally {
+    resolving.value = false;
+  }
+}
+
+async function ignoreConflict(): Promise<void> {
+  const first = conflict.value;
+  if (!first) return;
+  try {
+    await resolveConflictDetailed(first.id, 'dismiss');
+    conflicts.value = conflicts.value.filter((c) => c.id !== first.id);
+    sync.bumpData();
+    ui.toast('已忽略', 1800);
+  } catch {
+    ui.toast('操作失败，请稍后重试');
+  }
+}
+
+/* ------------------------------ 图片灯箱 + 懒加载 ------------------------------ */
+
+let imgRaf = 0;
+let imgObserver: MutationObserver | null = null;
+
+function decorateEditImages(): void {
+  const root = bodyEl.value;
+  if (!root) return;
+  root.querySelectorAll<HTMLImageElement>('.ProseMirror img').forEach((img) => {
+    if (img.loading !== 'lazy') img.loading = 'lazy';
+    if (img.decoding !== 'async') img.decoding = 'async';
+  });
+}
+
+function scheduleDecorate(): void {
+  if (imgRaf) return;
+  imgRaf = requestAnimationFrame(() => {
+    imgRaf = 0;
+    decorateEditImages();
+  });
+}
+
+/** 编辑区里点图片 → 灯箱（capture 阶段拦下，不让 ProseMirror 选中图片节点） */
+function onEditClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  const img = target?.closest?.('img') as HTMLImageElement | null;
+  if (!img || !img.closest('.ProseMirror') || img.classList.contains('ProseMirror-separator')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const root = bodyEl.value;
+  if (!root) return;
+  // ProseMirror 会在图片旁插 1px 的 ProseMirror-separator 占位图，不算正文图片
+  const imgs = [...root.querySelectorAll<HTMLImageElement>('.ProseMirror img')].filter(
+    (el) => !el.classList.contains('ProseMirror-separator'),
+  );
+  const srcs = imgs.map((el) => el.currentSrc || el.src).filter(Boolean);
+  const at = imgs.indexOf(img);
+  if (!srcs.length || at < 0) return;
+  lightboxImages.value = srcs;
+  lightboxIndex.value = Math.max(0, Math.min(at, srcs.length - 1));
+  lightboxOpen.value = true;
+  haptic(4);
+}
+
+/* ------------------------------ 表格 / 代码块快捷工具条 ------------------------------ */
+
+interface CtxTool {
+  key: string;
+  label: string;
+  run: () => void;
+}
+
+async function copyBlockCode(): Promise<void> {
+  const el = document.querySelector('.m-edit .ProseMirror');
+  if (!el) return;
+  let node: Node | null = window.getSelection()?.anchorNode ?? null;
+  let pre: HTMLElement | null = null;
+  while (node && node !== el) {
+    if (node.nodeType === 1 && (node as Element).tagName === 'PRE') {
+      pre = node as HTMLElement;
+      break;
+    }
+    node = node.parentNode;
+  }
+  if (!pre) {
+    const anchorEl = node && node.nodeType === 1 ? (node as Element) : (node as Node | null)?.parentElement ?? null;
+    pre = (anchorEl?.closest?.('pre') as HTMLElement | null) ?? el.querySelector('pre');
+  }
+  const code = (pre?.innerText ?? '').replace(/\n$/, '');
+  if (!code.trim()) {
+    ui.toast('没有可复制的代码');
+    return;
+  }
+  const ok = await copyText(code);
+  ui.toast(ok ? '已复制代码' : '复制失败，请检查剪贴板权限', 2000);
+  if (ok) haptic(4);
+}
+
+function doRemoveRow(): void {
+  const res = removeRow(ed());
+  if (res === 'header') ui.toast('表头行不能删除');
+  else if (res === 'last') ui.toast('至少保留一行正文');
+  else if (res === 'none') ui.toast('光标不在表格里');
+}
+
+function doRemoveCol(): void {
+  const res = removeCol(ed());
+  if (res === 'last') ui.toast('至少保留一列');
+  else if (res === 'none') ui.toast('光标不在表格里');
+}
+
+const ctxTools = computed<CtxTool[]>(() => {
+  if (loading.value || loadError.value) return [];
+  const snap = commands.value;
+  if (!snap) return [];
+  if (snap.inTable) {
+    return [
+      { key: 'addRow', label: '加行', run: () => addRowAfter(ed()) },
+      { key: 'addCol', label: '加列', run: () => addColAfter(ed()) },
+      { key: 'delRow', label: '删行', run: doRemoveRow },
+      { key: 'delCol', label: '删列', run: doRemoveCol },
+    ];
+  }
+  if (snap.codeBlock) {
+    return [{ key: 'copyCode', label: '复制代码', run: () => void copyBlockCode() }];
+  }
+  return [];
+});
+
 /* ------------------------------ 生命周期 ------------------------------ */
 
+/** 默认标题（未命名 / 未命名 2 / 无标题笔记）且正文为空：新建后什么都没写 */
+function isFreshBlank(): boolean {
+  if (!freshDraft.value || loading.value || loadError.value) return false;
+  return /^(未命名|无标题笔记)( \d+)?$/.test(title.value.trim()) && !content.value.trim();
+}
+
+/** 不保存这次新建：直接从本地与云端丢弃（不进回收站） */
+async function discardFresh(): Promise<void> {
+  dirty = false;
+  status.value = 'idle';
+  try {
+    await notesApi.discardDraft(noteId.value);
+  } catch {
+    /* 丢弃失败不拦着退出 */
+  }
+}
+
 async function back(): Promise<void> {
-  if (timer) clearTimeout(timer);
-  await flush();
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  if (isFreshBlank()) await discardFresh();
+  else await flush();
   goBack(router);
 }
 
 /** 系统返回 / 边缘侧滑：先关弹层（分享 / 更多），没有弹层才落盘并退出编辑页 */
 function onSystemBack(): void {
+  if (lightboxOpen.value) {
+    lightboxOpen.value = false;
+    return;
+  }
+  if (compareOpen.value) {
+    compareOpen.value = false;
+    activeConflict.value = null;
+    return;
+  }
   if (shareOpen.value) {
     shareOpen.value = false;
     return;
@@ -339,30 +781,81 @@ watch(
       clearTimeout(timer);
       timer = null;
     }
-    await flush();
+    if (isFreshBlank()) await discardFresh();
+    else await flush();
     noteId.value = next;
+    freshDraft.value = route.query.new === '1';
     dirty = false;
     status.value = 'idle';
     title.value = '';
     content.value = '';
     loadError.value = '';
+    conflicts.value = [];
+    compareOpen.value = false;
+    activeConflict.value = null;
+    lightboxOpen.value = false;
+    externalPending.value = false;
+    mergeHintShown = false;
+    if (externalTimer) {
+      clearTimeout(externalTimer);
+      externalTimer = null;
+    }
     await load();
   },
 );
 
+// 后台数据落地（冲突快照生成 / 远端写入 / 自动合并）时刷新提示条并检查编辑器是否要跟上新版
+watch(
+  () => sync.dataVersion,
+  () => {
+    void refreshConflicts();
+    // 立即起读：让 knownStored 尽快拿到后台刚合并完的副本（保存前的三路合并依赖它）
+    void checkExternalEdit();
+  },
+);
+// 对比抽屉关掉后再对齐一次（打开期间不打断）
+watch(compareOpen, (open) => {
+  if (!open) void checkExternalEdit();
+});
+
+// 正文换入 / 编辑器挂载后给图片补上懒加载；编辑期间新增的图片由 MutationObserver 补
+watch(
+  () => [loading.value, content.value] as const,
+  async () => {
+    await nextTick();
+    decorateEditImages();
+  },
+);
+
 onMounted(() => {
+  reloadReaderPrefs();
   void load();
   setBackHandler(onSystemBack);
   syncNativeIme();
   onViewport();
   window.visualViewport?.addEventListener('resize', onViewport);
   window.visualViewport?.addEventListener('scroll', onViewport);
+  void nextTick(decorateEditImages);
+  if (bodyEl.value && typeof MutationObserver !== 'undefined') {
+    imgObserver = new MutationObserver(scheduleDecorate);
+    imgObserver.observe(bodyEl.value, { childList: true, subtree: true });
+  }
 });
 
 onBeforeUnmount(() => {
   clearBackHandler(onSystemBack);
   window.visualViewport?.removeEventListener('resize', onViewport);
   window.visualViewport?.removeEventListener('scroll', onViewport);
+  imgObserver?.disconnect();
+  imgObserver = null;
+  if (imgRaf) {
+    cancelAnimationFrame(imgRaf);
+    imgRaf = 0;
+  }
+  if (externalTimer) {
+    clearTimeout(externalTimer);
+    externalTimer = null;
+  }
   if (timer) {
     clearTimeout(timer);
     void flush();
@@ -371,7 +864,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="m-edit" :style="{ '--kb': `${kb}px` }">
+  <div class="m-edit" :style="[{ '--kb': `${kb}px` }, readerVars]">
     <header class="m-bar">
       <button type="button" class="m-back" aria-label="返回" @click="back">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none">
@@ -384,8 +877,18 @@ onBeforeUnmount(() => {
       <button type="button" class="m-action" @click="back">{{ loadError ? '返回' : '完成' }}</button>
     </header>
 
-    <div class="m-body is-flush">
-      <div v-if="loading && !loadError" class="m-empty">正在打开…</div>
+    <div ref="bodyEl" class="m-body is-flush" @click.capture="onEditClick">
+      <!-- 另一端修改过：细圆角内联提示条（不弹窗、不打断编辑；点「查看」才打开对比抽屉） -->
+      <div v-if="conflict && !loading && !loadError" class="m-conflict-bar" role="status" data-conflict-id="">
+        <MIcon name="cloud" :size="18" class="m-conflict-ico" />
+        <span class="m-conflict-txt">发现另一端的修改</span>
+        <button type="button" class="m-conflict-btn m-conflict-view" @click="openCompare">查看</button>
+        <button type="button" class="m-conflict-btn is-quiet m-conflict-ignore" @click="ignoreConflict">忽略</button>
+      </div>
+      <div v-if="loading && !loadError" class="m-skel m-skel-editor" aria-label="正在打开">
+        <span class="sk-block m-skel-title lg" style="width: 54%" />
+        <span v-for="n in 5" :key="n" class="sk-block m-skel-line" :style="{ width: `${n % 3 === 0 ? 72 : 94}%` }" />
+      </div>
       <MOffline
         v-else-if="loadError"
         :title="loadError === 'offline' ? '离线时打不开这篇笔记' : '这篇笔记打不开'"
@@ -399,9 +902,15 @@ onBeforeUnmount(() => {
         @back="back"
       />
       <template v-else>
+        <!-- 另一端改动已自动合并：正在输入时不打断，保存时会一并保留，空闲后自动载入 -->
+        <div v-if="externalPending" class="m-merge-bar" role="status">
+          <MIcon name="restore" :size="16" />
+          <span>另一端的修改已合并，保存时会一并保留</span>
+        </div>
         <input :value="title" class="m-title" placeholder="无标题笔记" aria-label="笔记标题" @input="editTitle" />
         <NoteEditor
           ref="editorRef"
+          :key="editorEpoch"
           :model-value="content"
           chrome="none"
           :mode="mode"
@@ -413,6 +922,21 @@ onBeforeUnmount(() => {
           @create-note="createNote"
         />
       </template>
+    </div>
+
+    <!-- 表格 / 代码块快捷工具条：光标在这些块里才出现，浮在键盘上方工具条之上 -->
+    <div v-if="!loadError && ctxTools.length" class="m-ctx-tools" role="toolbar" aria-label="当前块快捷操作">
+      <button
+        v-for="tool in ctxTools"
+        :key="tool.key"
+        type="button"
+        class="m-ctx-chip"
+        :class="{ 'is-danger': tool.key === 'delRow' || tool.key === 'delCol' }"
+        :data-ctx="tool.key"
+        @click="tool.run()"
+      >
+        {{ tool.label }}
+      </button>
     </div>
 
     <div v-if="!loadError" class="m-tools">
@@ -465,6 +989,23 @@ onBeforeUnmount(() => {
       :content="shareContent"
       @close="shareOpen = false"
     />
+    <MConflictSheet
+      :open="compareOpen"
+      :snapshot="activeConflict"
+      :current-title="title || shareTitle"
+      :current-content="content"
+      :busy="resolving"
+      @close="closeCompare"
+      @resolve="resolveActive"
+    />
+    <MImageViewer
+      :open="lightboxOpen"
+      :images="lightboxImages"
+      :index="lightboxIndex"
+      :alt="title"
+      @update:index="lightboxIndex = $event"
+      @close="lightboxOpen = false"
+    />
   </div>
 </template>
 
@@ -498,11 +1039,18 @@ onBeforeUnmount(() => {
 .m-title {
   width: 100%;
   padding: 18px var(--m-pad) 8px;
-  font-size: 25px;
+  font-size: calc(25px * var(--reader-font-scale, 1));
+  font-family: var(--reader-font-family, inherit);
   font-weight: 700;
   line-height: 1.3;
   color: var(--text);
   background: transparent;
+  border-radius: var(--r-md, 16px);
+}
+/* 标题输入框聚焦时不要全局 :focus-visible 的蓝色描边：它贴着正文框上沿，像一道分隔栏压在框上 */
+.m-title:focus,
+.m-title:focus-visible {
+  outline: none;
 }
 
 .m-canvas {
@@ -522,19 +1070,31 @@ onBeforeUnmount(() => {
   padding: 6px 8px calc(6px + var(--safe-bottom, 0px));
   background: color-mix(in srgb, var(--bg, var(--surface)) 97%, transparent);
   border-top: 1px solid var(--m-card-line);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   transition: bottom 120ms ease-out;
+}
+.m-tools::-webkit-scrollbar {
+  display: none;
 }
 
 .tool {
-  flex: 1 1 0;
+  flex: 1 0 44px;
   height: 44px;
-  border-radius: 12px;
+  border-radius: var(--r-sm, 12px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-2);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
 }
 
 .tool.bold {
@@ -544,10 +1104,83 @@ onBeforeUnmount(() => {
 
 .tool:active {
   background: var(--surface);
+  transform: scale(0.96);
 }
 
 .tool.on {
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* 表格 / 代码块快捷条：贴着底部工具条上沿，键盘弹起时一起上移 */
+.m-ctx-tools {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(58px + var(--safe-bottom, 0px) + var(--kb, 0px));
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+  transition: bottom 120ms ease-out;
+}
+.m-ctx-tools::-webkit-scrollbar {
+  display: none;
+}
+.m-ctx-chip {
+  pointer-events: auto;
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--surface);
+  border: 1px solid var(--m-card-line);
+  box-shadow: var(--shadow-1, 0 2px 8px rgba(0, 0, 0, 0.12));
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  animation: m-ctx-in 200ms var(--m-ease-spring, cubic-bezier(0.34, 1.32, 0.64, 1)) both;
+  transition:
+    transform var(--m-dur-1, 140ms) var(--m-ease-spring, ease),
+    background-color var(--m-dur-1, 140ms) var(--m-ease-out, ease);
+}
+.m-ctx-chip:active {
+  transform: scale(0.95);
+  background: var(--surface-2, var(--m-card));
+}
+.m-ctx-chip.is-danger {
+  color: var(--danger, #e5484d);
+}
+@keyframes m-ctx-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-ctx-chip {
+    animation: none;
+  }
+}
+.m-merge-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px var(--m-pad) 0;
+  padding: 6px 12px;
+  border-radius: var(--r-md, 16px);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  animation: m-state-in var(--m-dur-2) var(--m-ease-out);
 }
 </style>

@@ -10,6 +10,7 @@ import GlassTextField from '@/components/GlassTextField.vue';
 import GlassButton from '@/components/GlassButton.vue';
 import WebdavGuide from '@/components/WebdavGuide.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 const webdav = useWebdavStore();
 const ui = useUiStore();
@@ -180,16 +181,7 @@ watch(password, () => {
         <span class="alt-hint">不想连服务器？</span>
         <button type="button" class="alt-link" :disabled="submitting" @click="enterLocal">
           只用本地，不同步
-          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-            <path
-              d="M5 12h13M13 6.5 18.5 12 13 17.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <UiIcon name="arrowRight" :size="13" :stroke="1.7" />
         </button>
       </div>
 
@@ -345,7 +337,7 @@ watch(password, () => {
   position: absolute;
   width: 420px;
   height: 420px;
-  border-radius: 50%;
+  border-radius: var(--r-pill);
   background: radial-gradient(circle, var(--bg-glow-1), transparent 70%);
   filter: blur(40px);
   z-index: 1;

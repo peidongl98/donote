@@ -91,6 +91,12 @@ html[data-touch='1'] .page-body {
   font-size: 15px;
 }
 
+/* 外框已经用 :focus-within 画了强调色边 + 柔光，内部输入框不再叠一层蓝色焦点环 */
+.search input:focus,
+.search input:focus-visible {
+  outline: none;
+}
+
 .search svg {
   color: var(--text-2);
   flex: none;
@@ -207,14 +213,67 @@ html[data-touch='1'] .page-body {
   bottom: calc(96px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 30;
-  max-width: min(calc(100% - var(--content-offset) - 2 * var(--sp-3)), 420px);
-  padding: 10px var(--sp-2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(calc(100% - var(--content-offset) - 2 * var(--sp-3)), 460px);
+  padding: 8px 16px;
   border-radius: var(--r-pill);
   font-size: 14px;
   color: var(--text);
-  white-space: nowrap;
+}
+
+.toast-msg {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* toast 上的行内操作（如「撤销」）：圆角胶囊内按钮，强调色文字 */
+.toast-act {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  transition: transform var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) var(--ease-smooth);
+}
+.toast-act:active {
+  transform: scale(0.94);
+}
+.toast-act:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+/* 骨架屏占位块（列表 / 文件夹 / 阅读页首次加载共用；与圆角、背景同一套令牌） */
+.sk-block {
+  display: block;
+  border-radius: var(--r-sm);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text) 6%, transparent) 25%,
+    color-mix(in srgb, var(--text) 11%, transparent) 37%,
+    color-mix(in srgb, var(--text) 6%, transparent) 63%
+  );
+  background-size: 400% 100%;
+  animation: sk-shimmer 1.35s ease-in-out infinite;
+}
+@keyframes sk-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-block {
+    animation: none;
+  }
 }
 
 .toast-enter-active,
@@ -284,7 +343,7 @@ html[data-touch='1'] .page-body {
   z-index: 21;
   display: flex;
   align-items: flex-end;
-  background: rgba(0, 0, 0, 0.38);
+  background: var(--overlay-bg);
 }
 
 .sheet {
@@ -359,4 +418,121 @@ html[data-touch='1'] .page-body {
 .sheet-enter-from .sheet,
 .sheet-leave-to .sheet {
   transform: translateY(100%);
+}
+
+
+/* ==========================================================================
+   0.4.28 桌面端统一交互状态 / 退场动效 / 圆角收口（追加，不改上方既有块）
+   令牌：--hover-bg / --active-bg / --selected-bg / --focus-ring / --overlay-bg
+   ========================================================================== */
+
+/* 统一按压回弹：只改 transform / opacity，减少动效时由全局 reduced-motion 关闭 */
+:where(button, [role='button'], a.tile, .folder-row, .sheet-item, .folder-pick):active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* 统一 focus-visible：不覆盖输入框（输入框由容器画焦点环） */
+:where(button, a, [role='button']):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+.sheet-mask,
+.shortcut-mask {
+  background: var(--overlay-bg);
+}
+
+/* 弹层 / 菜单 / 列表退场统一 token（各组件已有 Transition 名，这里补公共 reduced-motion 兜底） */
+@media (prefers-reduced-motion: reduce) {
+  .sheet-enter-active,
+  .sheet-leave-active,
+  .sheet-enter-active .sheet,
+  .sheet-leave-active .sheet,
+  .dialog-enter-active,
+  .dialog-leave-active,
+  .dialog-enter-active .panel,
+  .dialog-leave-active .panel,
+  .batch-bar-enter-active,
+  .batch-bar-leave-active,
+  .fab-enter-active,
+  .fab-leave-active {
+    transition: none !important;
+  }
+}
+
+/* BatchToolbar 进出场 */
+.batch-bar-enter-active,
+.batch-bar-leave-active {
+  transition:
+    opacity var(--dur) var(--ease-smooth),
+    transform var(--dur) var(--ease-spring);
+}
+.batch-bar-enter-from,
+.batch-bar-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 14px);
+}
+
+/* 列表项增删过渡（HomeView TransitionGroup） */
+.list-move,
+.list-enter-active,
+.list-leave-active {
+  transition:
+    opacity var(--dur) var(--ease-smooth),
+    transform var(--dur) var(--ease-spring);
+}
+.list-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.list-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+.list-leave-active {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+/* FAB 进出场 */
+.fab-enter-active,
+.fab-leave-active {
+  transition:
+    opacity var(--dur) var(--ease-smooth),
+    transform var(--dur) var(--ease-spring);
+}
+.fab-enter-from,
+.fab-leave-to {
+  opacity: 0;
+  transform: scale(0.6) translateY(10px);
+}
+
+/* 桌面选中态 / hover 统一兜底 */
+.tree-row:hover,
+.nav-item:hover,
+.sheet-item:hover:not(:disabled),
+.folder-pick:hover:not(:disabled),
+.menu-item:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+.tree-row.is-current,
+.tree-row.is-selected,
+.folder-row.is-selected,
+.row-card.is-selected {
+  background: var(--selected-bg);
+}
+
+/* ===== 0.4.29：列表键盘焦点（↑/↓ 或 j/k 移动） ===== */
+.is-kb-focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* 树行 / 文件夹行用内描边，避免被滚动容器裁掉 */
+.tree-row.is-kb-focus,
+.folder-row.is-kb-focus,
+.trash-top.is-kb-focus {
+  outline-offset: -2px;
 }

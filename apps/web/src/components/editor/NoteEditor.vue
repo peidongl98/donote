@@ -432,7 +432,7 @@ defineExpose({
   top: 8px;
   bottom: 8px;
   width: 1px;
-  border-radius: 1px;
+  border-radius: var(--r-pill);
   background: var(--accent);
   opacity: calc(var(--grip-line, 0) * 0.5);
   transition: opacity var(--dur-fast) var(--ease-smooth);
@@ -455,8 +455,8 @@ defineExpose({
   border-radius: var(--r-md);
   background: var(--surface);
   border: 1px solid var(--surface-border);
-  font-size: var(--fs-base);
-  line-height: var(--lh-relaxed);
+  font-size: var(--reader-font-size, var(--fs-base));
+  line-height: var(--reader-line-height, var(--lh-relaxed));
   color: var(--text);
   resize: none;
   overflow-y: auto;

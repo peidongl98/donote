@@ -43,6 +43,28 @@ export async function deliverFile(
     return 'shared';
   }
 
+  // 安卓：原生桥直接落进系统下载目录（WebView 不实现 Web Share、<a download> 也会被忽略）
+  const android = (window as unknown as {
+    DoNoteAndroid?: { saveFile?: (name: string, dataB64: string) => string | Promise<string> };
+  }).DoNoteAndroid;
+  if (android?.saveFile) {
+    const payload = toBase64(await blob.arrayBuffer());
+    let reply: string;
+    try {
+      reply = String(await Promise.resolve(android.saveFile(fileName, payload)));
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`导出失败：无法保存到下载目录${reason ? `（${reason}）` : ''}`);
+    }
+    if (reply === 'saved' || reply.startsWith('saved:')) return 'saved';
+    if (reply === 'canceled') return 'canceled';
+    if (reply.startsWith('error:')) {
+      const reason = reply.slice('error:'.length).trim();
+      throw new Error(`导出失败：${reason || '无法保存到下载目录'}`);
+    }
+    throw new Error(`导出失败：保存到下载目录失败${reply ? `（${reply}）` : ''}`);
+  }
+
   if (isTauriRuntime()) {
     // 桌面：系统另存为，选好位置真正落盘
     if (!isMobileShell()) {
@@ -58,16 +80,17 @@ export async function deliverFile(
       await invoke('write_bytes', { path: target, data: toBase64(await blob.arrayBuffer()) });
       return 'saved';
     }
-    // Android：Web Share 优先，文件由系统接管，不在应用目录留副本
-    if (navigator.canShare?.({ files: [file] })) {
+    // Android（旧壳无原生桥）：Web Share 优先；系统都不支持时明确报错，不能退回被 WebView 忽略的下载再报成功
+    if (typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
         return 'shared';
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return 'canceled';
-        // 不支持 / 系统拒绝就往下走到下载
+        throw new Error(`导出失败：系统分享失败${(err as Error)?.message ? `（${(err as Error).message}）` : ''}`);
       }
     }
+    throw new Error('导出失败：当前客户端不支持保存或分享文件，请更新应用后再试');
   }
 
   downloadBlob(fileName, blob);

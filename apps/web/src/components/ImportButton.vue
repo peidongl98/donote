@@ -7,6 +7,7 @@
  */
 import { ref } from 'vue';
 import ImportDialog from '@/components/ImportDialog.vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -34,23 +35,7 @@ const open = ref(false);
     :title="label"
     @click="open = true"
   >
-    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-      <path
-        d="M12 15.5V4m0 0L7.5 8.5M12 4l4.5 4.5"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-      <path
-        d="M4.5 15v3.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V15"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.8"
-        stroke-linecap="round"
-      />
-    </svg>
+    <UiIcon name="upload" :size="17" :stroke="1.8" />
     <span v-if="!compact" class="txt">{{ label }}</span>
   </button>
 

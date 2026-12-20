@@ -1,5 +1,5 @@
 /**
- * 批次 6 验收：笔记嵌套（index.md 页面模型）+ 笔记间导航（[[…]] + 反链）。
+ * 批次 6 验收：笔记嵌套（统一 文件夹/可嵌套笔记 模型）+ 笔记间导航（[[…]] + 反链）。
  *
  * 默认走同源假 DAV；USE_REAL_DAV=1 才连真坚果云。断言逻辑两边完全一致。
  *
@@ -37,6 +37,7 @@ const GHOST = `G1${STAMP}`; // 不存在的目标（点一下建出来）
 const DROP_D = `D1${STAMP}`; // 拖到详情页
 const DROP_L = `D2${STAMP}`; // 拖到列表页
 const PLAIN = `P1${STAMP}`; // 普通笔记：行为不变
+const MOVEFOLDER = `F1${STAMP}`; // 拖动落点文件夹（统一模型下不能直接拖进笔记行）
 
 const results = [];
 function check(name, ok, detail = '') {
@@ -314,29 +315,30 @@ function check(name, ok, detail = '') {
       await page.waitForTimeout(1200);
     }
 
-    // ---------- 嵌套 1：新建顶层页面 → 侧栏 📄 ----------
-    // 右键侧栏的**空白处**（树本身，不是某一行）→「新建页面」= 根目录下的一个页面
+    // ---------- 嵌套 1：新建顶层笔记 → 侧栏普通笔记行（无页面标记） ----------
+    // 右键侧栏的**空白处**（树本身，不是某一行）→「新建笔记」= 根目录下的一篇普通笔记
     const treeBox = await page.locator('.tree').boundingBox();
     await page.mouse.click(treeBox.x + 24, treeBox.y + treeBox.height - 24, { button: 'right' });
     await page.waitForTimeout(400);
-    await page.getByRole('button', { name: '新建页面' }).first().click();
+    await page.locator('.menu[role="menu"] .menu-item', { hasText: '新建笔记' }).first().click();
     await page.waitForURL(/\/notes\//, { timeout: 20000 });
     await surface.waitFor({ state: 'visible', timeout: 15000 });
     await renameTo(PARENT);
     await page.waitForTimeout(800);
 
     check(
-      '嵌套 1 新建顶层页面 → 侧栏出现 📄 节点',
-      (await treeRow(PARENT).locator('.tree-label').innerText().catch(() => '')) .includes(`📄 ${PARENT}`),
+      '嵌套 1 新建顶层笔记 → 侧栏出现统一笔记行（无 📄 页面标记）',
+      (await treeRow(PARENT).locator('.tree-label').innerText().catch(() => '')).trim() === PARENT,
     );
-    check('嵌套 1 落盘成 目录/index.md', (await davText(`${PARENT}/index.md`)) !== null);
+    check('嵌套 1 新笔记默认落盘成裸 标题.md', (await davText(`${PARENT}.md`)) !== null);
 
-    // ---------- 嵌套 2：详情页新建子页面 → 侧栏层级 ----------
-    // 「新建子页面」已从正文下方的子页面区搬进顶栏 ⋯ 菜单（Notion 对齐：正文外不再列一份）
+    // ---------- 嵌套 2：详情页新建子笔记 → 父笔记静默升级 + 侧栏层级 ----------
+    // 「新建子笔记」在顶栏 ⋯ 菜单；普通笔记第一次有子项时数据层静默升级成 目录/index.md
     await page.locator('.more').click();
     await page.waitForTimeout(400);
-    await page.getByRole('button', { name: '新建子页面', exact: true }).click();
+    await page.locator('.sheet .sheet-item', { hasText: /^\s*新建子笔记\s*$/ }).click();
     await page.waitForURL((u) => /\/notes\//.test(u.pathname), { timeout: 20000 });
+    await page.waitForFunction(() => /\?new=1/.test(location.search), undefined, { timeout: 15000 });
     await page.waitForTimeout(1200);
     await renameTo(CHILD);
     await page.waitForTimeout(800);
@@ -349,30 +351,35 @@ function check(name, ok, detail = '') {
     const parentPad = await treeRow(PARENT).evaluate((el) => el.style.paddingLeft);
     const childPad = await treeRow(CHILD).evaluate((el) => el.style.paddingLeft);
     check(
-      '嵌套 2 新建子页面 → 侧栏出现层级（子行缩进更深）',
+      '嵌套 2 新建子笔记 → 侧栏出现层级（子行缩进更深）',
       parseInt(childPad || '0', 10) > parseInt(parentPad || '0', 10),
       `父 ${parentPad} / 子 ${childPad}`,
     );
-    check('嵌套 2 子页面落盘成 父目录/子目录/index.md', (await davText(`${PARENT}/${CHILD}/index.md`)) !== null);
+    check(
+      '嵌套 2 父笔记静默升级为 目录/index.md，子笔记落盘 父目录/子笔记.md',
+      (await davText(`${PARENT}/index.md`)) !== null &&
+        (await davText(`${PARENT}.md`)) === null &&
+        (await davText(`${PARENT}/${CHILD}.md`)) !== null,
+    );
     await page.screenshot({ path: path.join(SHOTS, '01-sidebar-tree.png') });
 
     // ---------- 嵌套 3：点父页面 → 正文 + 正文外不再重复列子项 ----------
     await openNoteByTitle(PARENT);
-    check('嵌套 3 打开父页面，正文编辑器在', await surface.isVisible());
+    check('嵌套 3 打开父笔记，正文编辑器在', await surface.isVisible());
     // 对齐 Notion 之后，正文下方那块「子页面」列表已经删掉 —— 层级统一看侧栏树。
     // 这条是「删干净了」的断言：三个痕迹（区块 / 卡片 / 标题字样）都得为 0。
     const leftovers =
       (await page.locator('.children').count()) +
       (await page.locator('.child-card').count()) +
       (await page.getByText('子页面', { exact: true }).count());
-    check('嵌套 3 正文外不再有「子页面」区', leftovers === 0, `残留 ${leftovers} 处`);
+    check('嵌套 3 正文外不再有「子页面」重复区', leftovers === 0, `残留 ${leftovers} 处`);
     await page.screenshot({ path: path.join(SHOTS, '02-parent-page.png') });
 
     // ---------- 嵌套 4：点侧栏子行 → 进入 ----------
     await treeRow(CHILD).locator('.tree-label').click();
     await page.waitForTimeout(1200);
     check(
-      '嵌套 4 点侧栏子行进入子页面',
+      '嵌套 4 点侧栏子行进入子笔记',
       (await page.locator('input.title-input').inputValue()) === CHILD,
       page.url().split('/notes/')[1] || '',
     );
@@ -383,21 +390,21 @@ function check(name, ok, detail = '') {
     const crumbTexts = [];
     for (let i = 0; i < crumbCount; i += 1) crumbTexts.push((await crumbs.nth(i).innerText()).trim());
     check(
-      '嵌套 5 面包屑显示层级（父 / 当前）',
-      crumbCount === 2 && crumbTexts[0] === PARENT && crumbTexts[1] === CHILD,
+      '嵌套 5 面包屑显示层级（全部 / 父笔记 / 当前子笔记）',
+      crumbCount === 3 && crumbTexts[0] === '全部' && crumbTexts[1] === PARENT && crumbTexts[2] === CHILD,
       crumbTexts.join(' / '),
     );
-    await crumbs.first().click();
+    await crumbs.nth(1).click();
     await page.waitForTimeout(1200);
     check(
-      '嵌套 5 面包屑可跳转回父页面',
+      '嵌套 5 面包屑可跳转回父笔记',
       (await page.locator('input.title-input').inputValue()) === PARENT,
       page.url(),
     );
 
-    // ---------- 嵌套 6：拖 .md 到详情页 → 子页面 ----------
-    await dropMarkdown(`${DROP_D}.md`, `# ${DROP_D}\n\n拖进父页面的正文`);
-    check('嵌套 6 拖 .md 到详情页 → 生成 父目录/新名/index.md', await waitForDav(`${PARENT}/${DROP_D}/index.md`));
+    // ---------- 嵌套 6：拖 .md 到笔记详情页 → 子笔记 ----------
+    await dropMarkdown(`${DROP_D}.md`, `# ${DROP_D}\n\n拖进父笔记的正文`);
+    check('嵌套 6 拖 .md 到笔记详情页 → 生成 父目录/新名.md', await waitForDav(`${PARENT}/${DROP_D}.md`));
 
     // ---------- 嵌套 7：拖 .md 到列表页 → 同级笔记 ----------
     await openPage(page, BASE + '/');
@@ -626,12 +633,20 @@ function check(name, ok, detail = '') {
       danglingOk ? '' : '等不到 is-missing',
     );
 
-    // ---------- 拖动 1：笔记拖到另一行上 → 换归属目录 ----------
-    // 只验高亮不算过：高亮只证明落点算对了，文件必须真的搬了位置。
-    await treeRow(PARENT).waitFor({ state: 'visible', timeout: 15000 });
-    const lit = await dragRowTo(PLAIN, PARENT);
+    // ---------- 拖动 1：笔记拖到文件夹行 → 换归属目录 ----------
+    // 统一模型下拖到「笔记行」暂不支持（数据层没有 move-into-note API），这里拖到纯文件夹行。
+    const treeBox2 = await page.locator('.tree').boundingBox();
+    await page.mouse.click(treeBox2.x + 24, treeBox2.y + treeBox2.height - 24, { button: 'right' });
+    await page.waitForTimeout(350);
+    await page.locator('.menu[role="menu"] .menu-item', { hasText: '新建文件夹' }).first().click();
+    await page.waitForSelector('.mask .menu-input', { timeout: 5000 });
+    await page.locator('.mask .menu-input').fill(MOVEFOLDER);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1000);
+    await treeRow(MOVEFOLDER).waitFor({ state: 'visible', timeout: 10000 });
+    const lit = await dragRowTo(PLAIN, MOVEFOLDER);
     check('拖动 1 拖起来时目标行亮起', lit);
-    check('拖动 1 笔记被搬进目标目录', await waitForDav(`${PARENT}/${PLAIN}.md`));
+    check('拖动 1 笔记被搬进目标文件夹', await waitForDav(`${MOVEFOLDER}/${PLAIN}.md`));
 
     // ---------- 拖动 2：把 .md 拖到侧栏某一行 → 指定导入位置 ----------
     const DROP_S = `DS${STAMP}`;
@@ -647,7 +662,7 @@ function check(name, ok, detail = '') {
     const outLit = await dragRowToPoint(PLAIN, tailBox.x + 60, tailBox.y + tailBox.height - 20);
     check('拖动 3 拖到空白处时根区域亮起', outLit);
     check('拖动 3 笔记回到未归类', await waitForDav(`${PLAIN}.md`));
-    check('拖动 3 原位置已清空', (await davText(`${PARENT}/${PLAIN}.md`)) === null);
+    check('拖动 3 原位置已清空', (await davText(`${MOVEFOLDER}/${PLAIN}.md`)) === null);
 
     // ---------- 嵌套 8：删父页面 → 整棵进 .trash ----------
     const before = await davNames('.trash');
@@ -658,18 +673,19 @@ function check(name, ok, detail = '') {
     await page.waitForTimeout(2400);
     const after = await davNames('.trash');
     const newEntry = after.find((n) => !before.includes(n) && n.includes(PARENT));
-    check('嵌套 8 删除父页面 → 整棵目录离开原位', (await davText(`${PARENT}/index.md`)) === null);
-    check('嵌套 8 父页面整棵进了 .trash', !!newEntry, newEntry || after.slice(0, 4).join(' | '));
+    check('嵌套 8 删除父笔记 → 整棵目录离开原位', (await davText(`${PARENT}/index.md`)) === null);
+    check('嵌套 8 父笔记整棵进了 .trash', !!newEntry, newEntry || after.slice(0, 4).join(' | '));
 
     // ---------- 嵌套 9：恢复父页面 → 整棵回来 ----------
     await openPage(page, BASE + '/trash');
     await page.waitForTimeout(1500);
     const node = page.locator('.node').filter({ hasText: PARENT }).first();
     await node.getByRole('button', { name: '恢复' }).first().click();
-    await page.waitForTimeout(2600);
-    check('嵌套 9 恢复父页面 → 父页面回来', (await davText(`${PARENT}/index.md`)) !== null);
-    check('嵌套 9 子页面跟着整棵回来', (await davText(`${PARENT}/${CHILD}/index.md`)) !== null);
-    check('嵌套 9 拖进来的子页面也跟着回来', (await davText(`${PARENT}/${DROP_D}/index.md`)) !== null);
+    // 恢复是乐观任务 + 后台写回：轮询云端实际落点（固定等待在慢机/大队列时会截到半途）
+    const parentBack = await waitForDav(`${PARENT}/index.md`);
+    check('嵌套 9 恢复父笔记 → 父笔记回来', parentBack);
+    check('嵌套 9 子笔记跟着整棵回来', await waitForDav(`${PARENT}/${CHILD}.md`));
+    check('嵌套 9 拖进来的子笔记也跟着回来', await waitForDav(`${PARENT}/${DROP_D}.md`));
 
     // ---------- 收尾 ----------
     check('全程没有意外的 console 错误', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' || '));
@@ -681,6 +697,7 @@ function check(name, ok, detail = '') {
     await davDelete(PLAIN);
     await davDelete(TARGET);
     await davDelete(TARGET2);
+    await davDelete(MOVEFOLDER);
     if (newEntry) await davDelete(`.trash/${newEntry}`);
     console.log('\n清理：已删除本次造出的笔记 / 目录');
   } finally {

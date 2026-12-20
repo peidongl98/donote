@@ -291,7 +291,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: var(--sp-2);
   padding-left: calc(var(--sp-2) + var(--content-offset));
-  background: rgba(0, 0, 0, 0.42);
+  background: var(--overlay-bg);
 }
 
 .panel {

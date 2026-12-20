@@ -80,14 +80,18 @@
   height: 44px;
   padding: 0 10px;
   margin-right: -10px;
-  border-radius: 12px;
+  border-radius: var(--r-sm, 12px);
   font-size: 15px;
   font-weight: 600;
   color: var(--accent);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
 }
 
 .m-bar .m-action:active {
   background: var(--accent-soft);
+  transform: scale(0.96);
 }
 
 .m-bar .m-back {
@@ -97,12 +101,16 @@
   width: 44px;
   height: 44px;
   margin-left: -12px;
-  border-radius: 12px;
+  border-radius: var(--r-sm, 12px);
   color: var(--text);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
 }
 
 .m-bar .m-back:active {
   background: var(--surface);
+  transform: scale(0.94);
 }
 
 /* ------------------------------ 内容区 ------------------------------ */
@@ -185,7 +193,7 @@
   flex: 0 0 auto;
   width: 22px;
   height: 22px;
-  border-radius: 50%;
+  border-radius: var(--r-pill, 999px);
   border: 1.5px solid color-mix(in srgb, var(--text-2) 55%, transparent);
   display: inline-flex;
   align-items: center;
@@ -231,6 +239,7 @@
   gap: 3px;
   font-size: 11px;
   color: var(--text-2);
+  transition: color var(--m-dur-1) var(--m-ease-out);
 }
 
 .m-tab.on {
@@ -251,13 +260,13 @@
   z-index: 7;
   width: 56px;
   height: 56px;
-  border-radius: 50%;
+  border-radius: var(--r-pill, 999px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--on-accent, #fff);
   background: var(--accent);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+  box-shadow: var(--m-fab-shadow);
 }
 
 .m-fab:active {
@@ -279,11 +288,14 @@ html.is-lefty .m-fab {
   height: 46px;
   margin: 12px var(--m-pad);
   padding: 0 14px;
-  border-radius: 14px;
+  border-radius: var(--r-md, 16px);
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--surface-border) 70%, transparent);
   color: var(--text-2);
   font-size: 15px;
+  transition:
+    border-color var(--m-dur-1) var(--m-ease-out),
+    box-shadow var(--m-dur-1) var(--m-ease-out);
 }
 
 .m-search input {
@@ -292,6 +304,14 @@ html.is-lefty .m-fab {
   font-size: 16px;
   color: var(--text);
   background: transparent;
+}
+.m-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.m-search input:focus,
+.m-search input:focus-visible {
+  outline: none;
 }
 
 /* ------------------------------ 空态 / 提示 ------------------------------ */
@@ -319,8 +339,8 @@ html.is-lefty .m-fab {
   z-index: 40;
   display: flex;
   align-items: flex-end;
-  background: rgb(0 0 0 / 42%);
-  animation: m-fade 160ms ease;
+  background: var(--m-overlay);
+  animation: m-fade var(--m-dur-2) var(--m-ease-out);
 }
 
 .m-sheet {
@@ -330,17 +350,17 @@ html.is-lefty .m-fab {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 8px 0 calc(var(--safe-bottom, 0px) + 8px);
-  border-radius: 22px 22px 0 0;
+  border-radius: var(--r-xl, 24px) var(--r-xl, 24px) 0 0;
   background: var(--bg, var(--surface));
-  box-shadow: 0 -8px 32px rgb(0 0 0 / 24%);
-  animation: m-up 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: var(--m-sheet-shadow);
+  animation: m-up 280ms var(--m-ease-spring);
 }
 
 .m-sheet-grip {
   width: 38px;
   height: 4px;
   margin: 6px auto 10px;
-  border-radius: 2px;
+  border-radius: var(--r-pill, 999px);
   background: color-mix(in srgb, var(--text-2) 40%, transparent);
 }
 
@@ -363,7 +383,7 @@ html.is-lefty .m-fab {
 }
 
 .m-sheet-item:active {
-  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .m-sheet-item.danger {
@@ -416,12 +436,19 @@ html.is-lefty .m-fab {
   z-index: 0;
   display: flex;
   width: var(--swipe-w, 82px);
+  /*
+   * 操作区自己的外侧圆角跟分组卡片同一档：不论这条在卡片第一行、中间还是末行，
+   * 左滑露出的「删除」都长得一样；之前只靠父级卡片裁切，只有第一/末行带着半个圆角。
+   */
+  border-radius: 0 var(--m-radius, 18px) var(--m-radius, 18px) 0;
+  overflow: hidden;
 }
 
 /* 左手模式：操作区挪到左侧并按镜像顺序排（最左是危险操作，与原右侧最外一致） */
 .m-swipe.is-lefty .m-swipe-actions {
   inset: 0 auto 0 0;
   flex-direction: row-reverse;
+  border-radius: var(--m-radius, 18px) 0 0 var(--m-radius, 18px);
 }
 
 .m-swipe-act {
@@ -435,6 +462,13 @@ html.is-lefty .m-fab {
 
 .m-swipe-act.danger {
   background: var(--danger, #e5484d);
+}
+
+.m-swipe-act {
+  transition: transform var(--m-dur-1) var(--m-ease-spring);
+}
+.m-swipe-act:active {
+  transform: scale(0.97);
 }
 
 .m-swipe-act:disabled {
@@ -462,27 +496,37 @@ html.is-lefty .m-fab {
   min-width: 0;
   height: 46px;
   padding: 0 14px;
-  border-radius: 12px;
+  border-radius: var(--r-md, 16px);
   background: var(--surface);
   border: 1px solid var(--surface-border);
   color: var(--text);
   font-size: 16px;
+  transition:
+    border-color var(--m-dur-1) var(--m-ease-out),
+    box-shadow var(--m-dur-1) var(--m-ease-out);
 }
 
 .m-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .m-input-ok {
   flex: 0 0 auto;
   height: 46px;
   padding: 0 18px;
-  border-radius: 12px;
+  border-radius: var(--r-md, 16px);
   font-size: 16px;
   font-weight: 600;
   color: var(--on-accent, #fff);
   background: var(--accent);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
+}
+.m-input-ok:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .m-input-ok:disabled {
@@ -544,7 +588,7 @@ html.is-lefty .m-fab {
   padding: 14px var(--m-pad);
   transition:
     background-color var(--m-dur-1) var(--m-ease-out),
-    transform var(--m-dur-1) var(--m-ease-out);
+    transform 180ms var(--m-ease-spring);
 }
 .m-row:active {
   background: color-mix(in srgb, var(--text) 4%, transparent);
@@ -595,6 +639,10 @@ html.is-lefty .m-fab {
   justify-content: center;
   width: 44px;
   height: 28px;
+  transition: transform var(--m-dur-1) var(--m-ease-spring);
+}
+.m-tab:active .m-tab-ico {
+  transform: scale(0.9);
 }
 .m-tab-pill {
   position: absolute;
@@ -602,7 +650,7 @@ html.is-lefty .m-fab {
   left: 50%;
   width: 44px;
   height: 28px;
-  border-radius: 999px;
+  border-radius: var(--r-pill, 999px);
   background: var(--accent-soft);
   opacity: 0;
   transform: translateX(-50%) scale(0.6);
@@ -656,9 +704,8 @@ html.is-lefty .m-fab-wrap {
   position: static;
   width: 58px;
   height: 58px;
-  transition:
-    transform var(--m-dur-2) var(--m-ease-spring),
-    box-shadow var(--m-dur-2) var(--m-ease-out);
+  border-radius: var(--r-pill, 999px);
+  transition: transform var(--m-dur-3) var(--m-ease-spring);
   box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .m-fab-wrap .m-fab:active {
@@ -676,14 +723,15 @@ html.is-lefty .m-fab-wrap {
   gap: 8px;
   height: 46px;
   padding: 0 18px 0 14px;
-  border-radius: 999px;
+  border-radius: var(--r-pill, 999px);
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--m-card-line);
-  box-shadow: 0 8px 22px rgb(0 0 0 / 14%);
-  animation: m-pill-in var(--m-dur-2) var(--m-ease-spring) both;
+  box-shadow: var(--m-float-shadow);
+  animation: m-pill-in 260ms var(--m-ease-spring) both;
+  transition: transform var(--m-dur-1) var(--m-ease-spring);
 }
 .m-fab-pill:active {
   transform: scale(0.96);
@@ -697,8 +745,8 @@ html.is-lefty .m-fab-wrap {
 
 /* 底部抽屉：跟手下拉关闭（MSheet 内联 transform），入场更柔 */
 .m-sheet {
-  border-radius: 24px 24px 0 0;
-  animation: m-up var(--m-dur-3) var(--m-ease-out);
+  border-radius: var(--r-xl, 24px) var(--r-xl, 24px) 0 0;
+  animation: m-up 280ms var(--m-ease-spring);
   will-change: transform;
 }
 .m-sheet.is-dragging {
@@ -710,10 +758,13 @@ html.is-lefty .m-fab-wrap {
 }
 .m-sheet-item {
   animation: m-item-in 220ms var(--m-ease-out) both;
-  transition: background-color var(--m-dur-1) var(--m-ease-out);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
 }
 .m-sheet-item:active {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+  transform: scale(0.985);
 }
 @keyframes m-item-in {
   from {
@@ -729,7 +780,7 @@ html.is-lefty .m-fab-wrap {
   width: 64px;
   height: 64px;
   margin-bottom: 14px;
-  border-radius: 20px;
+  border-radius: var(--r-lg, 20px);
   color: var(--accent);
   background: var(--accent-soft);
 }
@@ -742,12 +793,14 @@ html.is-lefty .m-fab-wrap {
   height: 46px;
   margin: 18px auto 0;
   padding: 0 22px;
-  border-radius: 14px;
+  border-radius: var(--r-md, 16px);
   font-size: 15px;
   font-weight: 600;
   color: var(--on-accent, #fff);
   background: var(--accent);
-  transition: transform var(--m-dur-1) var(--m-ease-spring);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
 }
 .m-empty-btn:active {
   transform: scale(0.96);
@@ -769,9 +822,836 @@ html.is-lefty .m-fab-wrap {
   }
   .m-fab-wrap .m-fab svg,
   .m-tab-pill,
+  .m-tab-ico,
   .m-check,
   .m-row,
-  .m-fab-wrap .m-fab {
+  .m-fab-wrap .m-fab,
+  .m-fab-pill,
+  .m-sheet-item,
+  .m-bar .m-action,
+  .m-bar .m-back,
+  .m-input-ok,
+  .m-swipe-act,
+  .m-empty-btn {
     transition: none;
+  }
+}
+
+/* ==========================================================================
+   视觉基线 v3（0.4.27）—— 边缘文字渐隐、受限页面圆角收口、弹簧入场
+   ========================================================================== */
+
+/*
+ * 边缘渐变遮罩：由 mobile/edge-fade.ts 按溢出/滚动位置加状态类。
+ * 纵向 14px（列表 / 正文 / 抽屉滚动区），横向 16px（路径条 / 工具栏）。
+ * 滚到边界或没有溢出时对应侧不加类，因此不会被无谓淡化。
+ */
+.m-edge-v.is-fade-top:not(.is-fade-bottom) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, var(--m-mask-ink) 14px);
+  mask-image: linear-gradient(to bottom, transparent 0, var(--m-mask-ink) 14px);
+}
+.m-edge-v.is-fade-bottom:not(.is-fade-top) {
+  -webkit-mask-image: linear-gradient(to bottom, var(--m-mask-ink) calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, var(--m-mask-ink) calc(100% - 14px), transparent 100%);
+}
+.m-edge-v.is-fade-top.is-fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    var(--m-mask-ink) 14px,
+    var(--m-mask-ink) calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    var(--m-mask-ink) 14px,
+    var(--m-mask-ink) calc(100% - 14px),
+    transparent 100%
+  );
+}
+.m-edge-h.is-fade-left:not(.is-fade-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, var(--m-mask-ink) 16px);
+  mask-image: linear-gradient(to right, transparent 0, var(--m-mask-ink) 16px);
+}
+.m-edge-h.is-fade-right:not(.is-fade-left) {
+  -webkit-mask-image: linear-gradient(to right, var(--m-mask-ink) calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to right, var(--m-mask-ink) calc(100% - 16px), transparent 100%);
+}
+.m-edge-h.is-fade-left.is-fade-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    var(--m-mask-ink) 16px,
+    var(--m-mask-ink) calc(100% - 16px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    var(--m-mask-ink) 16px,
+    var(--m-mask-ink) calc(100% - 16px),
+    transparent 100%
+  );
+}
+
+/* 受限页面（下一批由 lead 做笔记合并）不改文件，只在全局 CSS 收口圆角与入场曲线 */
+html .m-app .folder-badge {
+  border-radius: var(--r-sm, 12px);
+}
+html .m-app .m-note-row .m-row-folder {
+  border-radius: var(--r-pill, 999px);
+}
+html .m-app .m-batch button {
+  border-radius: var(--r-sm, 12px);
+}
+html .m-app .m-reader-bar .bar-btn {
+  border-radius: var(--r-md, 16px);
+}
+html .m-app .m-reader .md img {
+  border-radius: var(--r-sm, 12px);
+}
+html .m-app .m-folders .folder-pane {
+  animation-timing-function: var(--m-ease-spring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .m-app .m-folders .folder-pane {
+    animation: none;
+  }
+}
+
+/* 笔记 / 文件夹 Tab 底部悬浮 FAB：列表底部多留一段，末行（尤其右侧下钻按钮）不被 FAB 压住 */
+html .m-app .m-list .m-body,
+html .m-app .m-folders .m-body {
+  padding-bottom: calc(var(--m-tabbar) + var(--safe-bottom, 0px) + 76px);
+}
+html .m-app .m-list .m-body.is-batch,
+html .m-app .m-folders .m-body.is-batch {
+  padding-bottom: calc(var(--m-tabbar) + var(--m-batch) + var(--safe-bottom, 0px) + 12px);
+}
+
+/* ==========================================================================
+   0.4.28 移动端：骨架屏、引导空态、下拉刷新、过渡动效、滚动顶栏、排版与圆角
+   ========================================================================== */
+
+/* ------------------------------ 骨架屏 ------------------------------ */
+.m-skel {
+  padding: 4px 0 16px;
+}
+.m-skel-count {
+  width: 84px;
+  height: 14px;
+  margin: 14px calc(var(--m-pad) + 4px) 10px;
+  border-radius: var(--r-pill, 999px);
+}
+.m-skel-gap {
+  margin-top: 18px;
+}
+.m-skel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 72px;
+  padding: 16px var(--m-pad);
+}
+.m-skel-row + .m-skel-row {
+  border-top: 1px solid color-mix(in srgb, var(--surface-border) 40%, transparent);
+}
+.m-skel-row.has-badge {
+  align-items: center;
+}
+.m-skel-badge {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-sm, 12px);
+}
+.m-skel-lines {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m-skel-title {
+  height: 18px;
+  border-radius: var(--r-sm, 12px);
+}
+.m-skel-title.lg {
+  height: 26px;
+  border-radius: var(--r-md, 16px);
+}
+.m-skel-sub {
+  height: 14px;
+  width: 88%;
+  border-radius: var(--r-xs, 8px);
+}
+.m-skel-meta {
+  height: 11px;
+  width: 32%;
+  border-radius: var(--r-pill, 999px);
+}
+.m-skel-reader,
+.m-skel-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px var(--m-pad);
+}
+.m-skel-line {
+  height: 15px;
+  width: 92%;
+  border-radius: var(--r-xs, 8px);
+}
+
+/* ------------------------------ 零状态首次引导 ------------------------------ */
+.m-empty.m-guide {
+  padding-top: 34px;
+}
+.m-guide-sub {
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+.m-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin-top: 22px;
+  text-align: left;
+}
+.m-guide-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 12px;
+  border-radius: var(--r-md, 16px);
+  background: var(--m-card, var(--surface));
+  border: 1px solid var(--m-card-line);
+  color: var(--text);
+  transition:
+    background-color var(--m-dur-1) var(--m-ease-out),
+    transform var(--m-dur-1) var(--m-ease-spring);
+}
+.m-guide-step:active {
+  transform: scale(0.985);
+  background: color-mix(in srgb, var(--accent) 6%, var(--m-card));
+}
+.m-guide-step > svg {
+  color: var(--text-2);
+  opacity: 0.6;
+}
+.m-guide-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-sm, 12px);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.m-guide-txt {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.m-guide-txt strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.m-guide-txt small {
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-guide .m-empty-btn {
+  margin-top: 18px;
+}
+
+/* ------------------------------ 下拉刷新 ------------------------------ */
+.m-pull {
+  position: absolute;
+  top: calc(var(--m-bar) + var(--safe-top, 0px) + 6px);
+  left: 50%;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 8px;
+  border-radius: var(--r-pill, 999px);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--m-card, var(--surface));
+  border: 1px solid var(--m-card-line);
+  box-shadow: var(--m-pull-shadow);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.m-pull-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill, 999px);
+  color: var(--accent);
+  background: var(--accent-soft);
+  transition: transform var(--m-dur-2) var(--m-ease-spring);
+}
+.m-pull.is-spinning .m-pull-ico {
+  animation: m-pull-spin 900ms linear infinite;
+}
+@keyframes m-pull-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------ 列表 / FAB / 弹层退场动效 ------------------------------ */
+.m-row-t-enter-active,
+.m-row-t-leave-active,
+.m-row-t-move {
+  transition:
+    opacity 180ms var(--m-ease-out),
+    transform 220ms var(--m-ease-spring);
+}
+.m-row-t-enter-from,
+.m-row-t-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.985);
+}
+.m-row-t-leave-active {
+  pointer-events: none;
+}
+
+.m-pill-enter-active {
+  transition:
+    opacity 180ms var(--m-ease-out),
+    transform 260ms var(--m-ease-spring);
+}
+.m-pill-leave-active {
+  transition:
+    opacity 140ms var(--m-ease-out),
+    transform 200ms var(--m-ease-spring);
+  pointer-events: none;
+}
+.m-pill-enter-from,
+.m-pill-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.92);
+}
+.m-fab-pill {
+  animation: none;
+}
+
+.m-sheet-t-enter-active,
+.m-sheet-t-leave-active {
+  transition: opacity var(--m-dur-2) var(--m-ease-out);
+}
+.m-sheet-t-enter-from,
+.m-sheet-t-leave-to {
+  opacity: 0;
+}
+.m-sheet-t-leave-active .m-sheet {
+  transition: transform 200ms var(--m-ease-in);
+}
+.m-sheet-t-leave-to .m-sheet {
+  transform: translateY(100%);
+}
+.m-mask.m-sheet-t-enter-active,
+.m-mask.m-sheet-t-leave-active {
+  animation: none;
+}
+
+/* ------------------------------ 顶栏随滚动缩小 ------------------------------ */
+.m-bar {
+  position: relative;
+}
+.m-bar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--m-card-line);
+  opacity: 0;
+  transition: opacity var(--m-dur-2) var(--m-ease-out);
+  pointer-events: none;
+}
+.m-bar.is-scrolled::after {
+  opacity: 1;
+}
+.m-bar h1:not(.is-sub):not(.m-title-center) {
+  transform-origin: left center;
+  transition: transform var(--m-dur-2) var(--m-ease-spring);
+  will-change: transform;
+}
+.m-bar.is-scrolled h1:not(.is-sub):not(.m-title-center) {
+  transform: scale(0.64);
+}
+
+/* ------------------------------ MSheet 行：图标 / 缩进 / 圆角 ------------------------------ */
+.m-sheet .m-sheet-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 16px);
+  margin-inline: 8px;
+  border-radius: var(--r-sm, 12px);
+  text-align: left;
+  overflow: hidden;
+}
+.m-sheet-ico {
+  flex: none;
+  color: var(--text-2);
+}
+.m-sheet-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-sheet-note {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.m-sheet-item:disabled {
+  opacity: 0.55;
+}
+.m-sheet-item.is-current .m-sheet-ico {
+  color: var(--accent);
+}
+.m-sheet-item.danger .m-sheet-ico {
+  color: var(--danger, #e5484d);
+}
+.m-row {
+  border-radius: var(--r-sm, 12px);
+}
+
+/* ------------------------------ 正文 / 编辑排版统一 ------------------------------ */
+.m-reader .md,
+.m-edit .ProseMirror {
+  line-height: 1.82;
+  color: var(--text);
+}
+.m-reader .md p,
+.m-edit .ProseMirror p {
+  margin: 0.72em 0;
+}
+.m-reader .md h1,
+.m-edit .ProseMirror h1 {
+  margin: 1.15em 0 0.5em;
+  font-size: 1.42em;
+  line-height: 1.35;
+  font-weight: 700;
+}
+.m-reader .md h2,
+.m-edit .ProseMirror h2 {
+  margin: 1.1em 0 0.45em;
+  font-size: 1.18em;
+  line-height: 1.4;
+  font-weight: 680;
+}
+.m-reader .md h3,
+.m-edit .ProseMirror h3 {
+  margin: 1em 0 0.4em;
+  font-size: 1.06em;
+  line-height: 1.45;
+  font-weight: 650;
+}
+.m-reader .md h4,
+.m-edit .ProseMirror h4 {
+  margin: 0.95em 0 0.35em;
+  font-size: 0.98em;
+  line-height: 1.5;
+  font-weight: 650;
+  color: var(--text-2);
+}
+.m-reader .md > :first-child,
+.m-edit .ProseMirror > :first-child {
+  margin-top: 0;
+}
+.m-reader .md blockquote,
+.m-edit .ProseMirror blockquote {
+  margin: 0.9em 0;
+  padding: 0.55em 0.85em;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--r-sm, 12px);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--text-2);
+}
+.m-reader .md code,
+.m-edit .ProseMirror code {
+  padding: 0.12em 0.38em;
+  border-radius: var(--r-xs, 8px);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+.m-reader .md pre,
+.m-edit .ProseMirror pre {
+  margin: 0.9em 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md, 16px);
+  background: color-mix(in srgb, var(--surface) 78%, var(--text) 6%);
+  border: 1px solid var(--m-card-line);
+  overflow-x: auto;
+  line-height: 1.6;
+}
+.m-reader .md pre code,
+.m-edit .ProseMirror pre code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.92em;
+}
+.m-reader .md .table-scroll {
+  margin: 0.9em 0;
+  border-radius: var(--r-md, 16px);
+  border: 1px solid var(--m-card-line);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.m-reader .md .table-scroll table {
+  border: none;
+  border-radius: 0;
+  min-width: 100%;
+}
+.m-reader .md table,
+.m-edit .ProseMirror table {
+  width: 100%;
+  margin: 0.9em 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: var(--r-md, 16px);
+  border: 1px solid var(--m-card-line);
+  background: var(--surface);
+  overflow: hidden;
+  font-size: 0.93em;
+}
+.m-reader .md .table-scroll th,
+.m-edit .ProseMirror th {
+  padding: 8px 10px;
+  font-weight: 650;
+  text-align: left;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.m-reader .md .table-scroll td,
+.m-edit .ProseMirror td {
+  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--surface-border) 65%, transparent);
+}
+.m-reader .md img,
+.m-edit .ProseMirror img {
+  max-width: 100%;
+  border-radius: var(--r-md, 16px);
+}
+.m-reader .md hr,
+.m-edit .ProseMirror hr {
+  height: 1px;
+  margin: 1.4em 0;
+  border: none;
+  background: var(--divider);
+}
+.m-reader .md .katex-display,
+.m-reader .md [data-type='math_block'],
+.m-edit .ProseMirror .katex-display,
+.m-edit .ProseMirror [data-type='math_block'] {
+  margin: 0.9em 0;
+  padding: 4px 0;
+  overflow-x: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-row-t-enter-active,
+  .m-row-t-leave-active,
+  .m-row-t-move,
+  .m-pill-enter-active,
+  .m-pill-leave-active,
+  .m-sheet-t-enter-active,
+  .m-sheet-t-leave-active,
+  .m-sheet-t-leave-active .m-sheet,
+  .m-pull-ico,
+  .m-bar::after,
+  .m-bar h1:not(.is-sub):not(.m-title-center) {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   0.4.29 移动端追加：冲突提示条 / 选中文字条 / 阅读偏好变量 / 宽屏自适应 / 大库优化
+   ========================================================================== */
+
+/* ------------------------------ 冲突提示条（阅读页 / 编辑页正文上方） ------------------------------ */
+.m-conflict-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px var(--m-pad) 0;
+  padding: 7px 8px 7px 12px;
+  border-radius: var(--r-md, 16px);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  animation: m-conflict-in 280ms var(--m-ease-spring, cubic-bezier(0.34, 1.32, 0.64, 1)) both;
+}
+.m-conflict-ico {
+  flex: none;
+  color: var(--accent);
+}
+.m-conflict-txt {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-conflict-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--r-pill, 999px);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--on-accent, #fff);
+  background: var(--accent);
+  transition: transform var(--m-dur-1, 140ms) var(--m-ease-spring, ease);
+}
+.m-conflict-btn.is-quiet {
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.m-conflict-btn:active {
+  transform: scale(0.95);
+}
+@keyframes m-conflict-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------ 选中文字快捷条（阅读页） ------------------------------ */
+.m-sel-bar {
+  position: fixed;
+  z-index: 90;
+  transform: translateX(-50%);
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--text);
+  color: var(--surface);
+  box-shadow: var(--shadow-2, 0 10px 30px rgb(0 0 0 / 24%));
+  animation: m-sel-in 180ms var(--m-ease-spring, cubic-bezier(0.34, 1.32, 0.64, 1)) both;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.m-sel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: var(--r-pill, 999px);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: inherit;
+  transition: transform var(--m-dur-1, 140ms) var(--m-ease-spring, ease);
+}
+.m-sel-btn:active {
+  transform: scale(0.94);
+}
+@keyframes m-sel-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+/* ------------------------------ MSheet：标题下的补充说明 ------------------------------ */
+.m-sheet-note-text {
+  margin: 0 var(--m-pad) 10px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm, 12px);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+/* ------------------------------ 阅读偏好变量：编辑器 / 代码块 / 表格 ------------------------------ */
+.m-edit .m-canvas .ProseMirror {
+  font-size: calc(var(--doc-font-size, 16px) * var(--reader-font-scale, 1));
+  line-height: var(--reader-line-height, 1.82);
+}
+.m-reader .md,
+.m-edit .ProseMirror {
+  font-family: var(--reader-font-family, inherit);
+}
+.m-reader .md pre,
+.m-edit .ProseMirror pre {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+/* ------------------------------ 滚动阻尼 / 边缘回弹 ------------------------------ */
+.m-share-sheet {
+  overscroll-behavior: contain;
+}
+.m-reader .md .table-scroll {
+  overscroll-behavior-x: contain;
+}
+.m-reader .m-body,
+.m-edit .m-body {
+  overscroll-behavior-y: contain;
+}
+
+/* ------------------------------ 大库优化：离屏行跳过渲染 ------------------------------ */
+.m-list .m-list-card > .m-swipe,
+.m-folders .m-card > .m-swipe {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 86px;
+}
+
+/* ------------------------------ 宽屏（折叠屏展开 / 平板 ≥720px） ------------------------------ */
+@media (min-width: 720px) {
+  /* 外壳限宽居中，两侧留出底色，不把手机版拉成超宽横条 */
+  .m-app {
+    align-items: center;
+  }
+  .m-swipe-stage {
+    width: 100%;
+    max-width: 820px;
+    box-shadow:
+      0 0 0 1px var(--surface-border),
+      var(--m-wide-shadow);
+  }
+  .m-tabs {
+    left: 50%;
+    right: auto;
+    width: min(100vw, 820px);
+    transform: translateX(-50%);
+  }
+
+  /* 底部抽屉 / 分享面板不再铺满超宽：居中成圆角浮层 */
+  .m-mask {
+    align-items: center;
+    justify-content: center;
+  }
+  .m-sheet {
+    width: min(640px, calc(100vw - 48px));
+    max-height: 78dvh;
+    border-radius: var(--r-xl, 24px);
+    box-shadow: var(--shadow-2, 0 24px 64px rgb(0 0 0 / 24%));
+  }
+  body .m-share-mask {
+    align-items: center;
+    justify-content: center;
+  }
+  body .m-share-mask .m-share-sheet {
+    width: min(600px, calc(100vw - 48px));
+    max-height: 78dvh;
+    border-radius: var(--r-xl, 24px);
+  }
+
+  /* 笔记列表：两列卡片（折叠屏展开的「双栏」） */
+  .m-list .m-list-card {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 0 calc(var(--m-pad) + 4px);
+    background: transparent;
+    border-radius: 0;
+    overflow: visible;
+  }
+  .m-list .m-list-card > .m-swipe {
+    border-radius: var(--m-radius);
+    overflow: hidden;
+    background: var(--m-card);
+    box-shadow: inset 0 0 0 1px var(--m-card-line);
+  }
+  .m-list .m-list-card > .m-swipe + .m-swipe {
+    border-top: 0;
+  }
+  .m-list .m-list-card .m-note-row {
+    border-radius: 0;
+  }
+
+  /* 阅读 / 编辑版心限宽居中，弹层/工具条与版心对齐 */
+  .m-reader .sheet {
+    width: 100%;
+    max-width: 700px;
+    margin-inline: auto;
+  }
+  body .m-app .m-reader .m-reader-bar {
+    left: 50%;
+    right: auto;
+    width: min(100%, 700px);
+    transform: translateX(-50%);
+  }
+  body .m-app .m-reader .m-reader-bar.is-hidden {
+    transform: translateX(-50%) translateY(110%);
+  }
+  body .m-app .m-edit .m-title,
+  body .m-app .m-edit .m-canvas {
+    width: 100%;
+    max-width: 700px;
+    margin-inline: auto;
+  }
+  body .m-app .m-edit .m-tools,
+  body .m-app .m-edit .m-ctx-tools {
+    left: 50%;
+    right: auto;
+    width: min(100%, 700px);
+    transform: translateX(-50%);
+  }
+  body .m-app .m-folders .m-empty.m-guide,
+  body .m-app .m-list .m-empty.m-guide {
+    max-width: 520px;
+    margin-inline: auto;
+  }
+
+  /* 我的：内容列限宽居中对齐 */
+  body .m-app .m-me .card,
+  body .m-app .m-me .sec,
+  body .m-app .m-me .foot,
+  body .m-app .m-me .ver {
+    max-width: 680px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-conflict-bar,
+  .m-sel-bar {
+    animation: none;
   }
 }

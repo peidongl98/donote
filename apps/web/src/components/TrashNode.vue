@@ -11,6 +11,7 @@
 import { computed, ref } from 'vue';
 import type { TrashChild, TrashEntry } from '@/storage/notes';
 import { formatTime } from '@/utils/format';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = defineProps<{
   node: TrashEntry | TrashChild;
@@ -19,6 +20,12 @@ const props = defineProps<{
   top: boolean;
   depth: number;
   busy?: boolean;
+  /** 顶层条目进入多选态时的选中状态 */
+  selectable?: boolean;
+  selected?: boolean;
+  /** 键盘导航焦点（↑/↓ 或 j/k 移动） */
+  focused?: boolean;
+  kbRow?: number;
 }>();
 
 const emit = defineEmits<{
@@ -26,6 +33,8 @@ const emit = defineEmits<{
   purge: [node: TrashEntry | TrashChild, entry: TrashEntry, top: boolean];
   open: [entry: TrashEntry];
   menu: [entry: TrashEntry];
+  toggle: [entry: TrashEntry];
+  range: [entry: TrashEntry];
 }>();
 
 /** 顶层默认展开（一眼能看清这一条删了什么）；子层收起，避免深树一进来就铺满屏 */
@@ -33,17 +42,46 @@ const open = ref(props.top);
 
 const kids = computed(() => props.node.children);
 const deletedAt = computed(() => (props.top ? (props.node as TrashEntry).deletedAt : 0));
+
+function onTopClick(event: MouseEvent): void {
+  if (!props.top) return;
+  const el = event.target as HTMLElement | null;
+  const button = el?.closest('button');
+  if (button && !button.classList.contains('main')) return;
+  const mod = event.ctrlKey || event.metaKey;
+  if (!props.selectable && !mod && !event.shiftKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.shiftKey) emit('range', props.entry);
+  else emit('toggle', props.entry);
+}
 </script>
 
 <template>
-  <div class="node">
+  <div class="node" :data-kb-row="top ? kbRow : undefined">
     <!-- 顶层条目：保持 .row-card 老样子 -->
     <div
       v-if="top"
       class="row-card card-plain"
-      :class="{ 'is-folder': node.kind === 'folder' }"
+      :class="{
+        'is-folder': node.kind === 'folder',
+        'is-selectable': selectable,
+        'is-selected': selected,
+        'is-kb-focus': focused,
+      }"
+      @click.capture="onTopClick"
       @contextmenu.prevent="emit('menu', entry)"
     >
+      <button
+        v-if="selectable"
+        type="button"
+        class="pick"
+        :aria-pressed="!!selected"
+        :aria-label="selected ? '取消选择' : '选择'"
+        @click.stop="emit('toggle', entry)"
+      >
+        <UiIcon v-if="selected" name="check" :size="13" :stroke="2.4" />
+      </button>
       <button
         v-if="kids.length"
         type="button"
@@ -52,21 +90,15 @@ const deletedAt = computed(() => (props.top ? (props.node as TrashEntry).deleted
         :aria-label="open ? '折叠' : '展开'"
         @click="open = !open"
       >
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <path
-            d="m9 6 6 6-6 6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon name="chevron" :size="14" :stroke="2" />
       </button>
       <span v-else class="twist" aria-hidden="true" />
 
       <button type="button" class="main" @click="node.kind === 'note' ? emit('open', entry) : (open = !open)">
-        <span class="title">{{ node.kind === 'folder' ? `📁 ${node.title}` : node.title }}</span>
+        <span class="title">
+          <UiIcon v-if="node.kind === 'folder'" name="folder" :size="15" />
+          {{ node.title }}
+        </span>
         <span class="time">删除于 {{ formatTime(deletedAt) }}</span>
       </button>
 
@@ -82,7 +114,7 @@ const deletedAt = computed(() => (props.top ? (props.node as TrashEntry).deleted
         <button
           type="button"
           class="btn-ghost small is-danger"
-          :disabled="busy"
+          :disabled="busy || selectable"
           @click="emit('purge', node, entry, true)"
         >
           彻底删除
@@ -100,21 +132,13 @@ const deletedAt = computed(() => (props.top ? (props.node as TrashEntry).deleted
         :aria-label="open ? '折叠' : '展开'"
         @click="open = !open"
       >
-        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-          <path
-            d="m9 6 6 6-6 6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon name="chevron" :size="13" :stroke="2" />
       </button>
       <span v-else class="twist" aria-hidden="true" />
 
       <span class="sub-title">
-        {{ node.kind === 'folder' ? `📁 ${node.title}` : `📄 ${node.title}` }}
+        <UiIcon :name="node.kind === 'folder' ? 'folder' : 'note'" :size="14" />
+        {{ node.title }}
       </span>
 
       <div class="ops">
@@ -172,6 +196,46 @@ const deletedAt = computed(() => (props.top ? (props.node as TrashEntry).deleted
   align-items: center;
 }
 
+.row-card.is-selectable {
+  cursor: pointer;
+}
+
+.row-card.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+}
+
+.pick {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid var(--surface-border);
+  color: var(--on-accent);
+  background: var(--surface);
+  transition:
+    background-color var(--dur-fast) var(--ease-smooth),
+    border-color var(--dur-fast) var(--ease-smooth),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.pick:hover {
+  border-color: var(--accent);
+}
+
+.pick:active {
+  transform: scale(0.92);
+}
+
+.row-card.is-selected .pick {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 .twist {
   display: inline-flex;
   align-items: center;
@@ -211,6 +275,9 @@ button.twist:hover {
 }
 
 .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 15px;
   font-weight: 600;
 }
@@ -228,6 +295,9 @@ button.twist:hover {
 }
 
 .sub-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--fs-sm);

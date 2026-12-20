@@ -5,15 +5,23 @@
  * 长按文件夹行、或左滑点「重命名 / 删除」都会开这里：
  * 在此新建笔记、新建子文件夹、重命名、移动到文件夹、多选、删除文件夹。
  * 删除文件夹是整棵子树进回收站，所以必须再确认一次。
+ * （笔记的「新建子笔记」在 MNoteActions 里；文件夹行不再分「页面 / 普通」。）
  */
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { FolderDTO } from '@donote/shared';
 import { DavError, decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { useUiStore } from '@/stores/ui';
-import { runOptimistic } from '@/services/optimistic';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
+import { deleteWithUndo, messageOf, restoreOrigins, toastUndo } from './undo';
+import {
+  loadMoveTargets,
+  moveErrorToast,
+  moveItemOfFolder,
+  moveItemsWithUndo,
+  type MoveItem,
+} from './move';
 
 type Mode = '' | 'menu' | 'rename' | 'newSub' | 'move' | 'remove';
 
@@ -33,6 +41,7 @@ const ui = useUiStore();
 const mode = ref<Mode>('');
 const busy = ref(false);
 const moveItems = ref<SheetItem[]>([]);
+const pendingMove = ref<MoveItem[]>([]);
 
 watch(
   [() => props.folder, () => props.initialMode],
@@ -45,17 +54,14 @@ watch(
   },
 );
 
-const isPage = computed(() => !!props.folder?.page_id);
-
-const menuItems = computed<SheetItem[]>(() => [
+const menuItems: SheetItem[] = [
   { key: 'newNote', label: '在此新建笔记' },
-  { key: 'newPage', label: '新建子页面' },
   { key: 'newSub', label: '新建子文件夹' },
   { key: 'rename', label: '重命名' },
   { key: 'move', label: '移动到文件夹' },
   { key: 'select', label: '多选' },
-  { key: 'remove', label: isPage.value ? '删除页面（含子项）' : '删除文件夹', danger: true },
-]);
+  { key: 'remove', label: '删除文件夹', danger: true },
+];
 
 const removeItems: SheetItem[] = [{ key: 'confirm', label: '连同内容移入回收站', danger: true }];
 
@@ -67,28 +73,26 @@ const inputOpen = computed(
 );
 
 const sheetTitle = computed(() => {
-  if (mode.value === 'move') return isPage.value ? '移动页面到' : '移动文件夹到';
+  if (mode.value === 'move') return '移动文件夹到';
   if (mode.value === 'remove') return `删除「${props.folder?.name || ''}」？`;
   return props.folder?.name || '文件夹';
 });
 
 const sheetItems = computed<SheetItem[]>(() => {
-  if (mode.value === 'menu') return menuItems.value;
+  if (mode.value === 'menu') return menuItems;
   if (mode.value === 'move') return moveItems.value;
   if (mode.value === 'remove') return removeItems;
   return [];
 });
 
-const inputTitle = computed(() => {
-  if (mode.value === 'newSub') return '新建子文件夹';
-  return isPage.value ? '重命名页面' : '重命名文件夹';
-});
+const inputTitle = computed(() =>
+  mode.value === 'newSub' ? '新建子文件夹' : '重命名文件夹',
+);
 const inputInitial = computed(() => (mode.value === 'rename' ? props.folder?.name || '' : ''));
 
 function onPick(key: string): void {
   if (mode.value === 'menu') {
     if (key === 'newNote') void createNote();
-    else if (key === 'newPage') void createPage();
     else if (key === 'newSub') mode.value = 'newSub';
     else if (key === 'rename') mode.value = 'rename';
     else if (key === 'move') void openMove();
@@ -119,25 +123,9 @@ async function createNote(): Promise<void> {
   try {
     const res = await notesApi.create({ folder_id: folder.id });
     emit('close');
-    await router.push(`/m/edit/${res.note.id}`);
+    await router.push(`/m/edit/${res.note.id}?new=1`);
   } catch (err) {
     ui.toast(err instanceof DavError ? err.message : '新建失败，稍后再试');
-  } finally {
-    busy.value = false;
-  }
-}
-
-/** 新建子页面（目录 + index.md）：落在该目录下，与桌面侧栏一致 */
-async function createPage(): Promise<void> {
-  const folder = props.folder;
-  if (!folder || busy.value) return;
-  busy.value = true;
-  try {
-    const res = await notesApi.createPage({ parent_dir: decodeId(folder.id) });
-    emit('close');
-    await router.push(`/m/edit/${res.note.id}`);
-  } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '新建子页面失败，稍后再试');
   } finally {
     busy.value = false;
   }
@@ -149,8 +137,21 @@ async function submitInput(name: string): Promise<void> {
   busy.value = true;
   try {
     if (mode.value === 'rename') {
-      if (name !== folder.name) await foldersApi.rename(folder.id, name);
-      finish('已重命名');
+      const oldName = folder.name;
+      let newId = folder.id;
+      if (name !== oldName) {
+        const res = await foldersApi.rename(folder.id, name);
+        newId = res.folder.id;
+      }
+      emit('done');
+      emit('close');
+      if (name !== oldName) {
+        toastUndo('已重命名', async () => {
+          await foldersApi.rename(newId, oldName);
+        });
+      } else {
+        ui.toast('已重命名', 1800);
+      }
     } else {
       await foldersApi.create({ name, parent_id: folder.id });
       finish('已新建子文件夹');
@@ -166,42 +167,28 @@ async function openMove(): Promise<void> {
   const folder = props.folder;
   if (!folder) return;
   try {
-    const res = await foldersApi.list();
-    // 不能搬进自己或自己的子孙目录：整棵子树会被连根摘掉
-    const banned = new Set<string>([folder.id]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const f of res.items) {
-        if (f.parent_id && banned.has(f.parent_id) && !banned.has(f.id)) {
-          banned.add(f.id);
-          grew = true;
-        }
-      }
-    }
-    const byId = new Map(res.items.map((f) => [f.id, f]));
-    const rows: SheetItem[] = [{ key: '__root__', label: '根目录' }];
-    for (const f of res.items) {
-      if (banned.has(f.id)) continue;
-      const parent = f.parent_id ? byId.get(f.parent_id) : undefined;
-      rows.push({ key: f.id, label: parent ? `${parent.name} / ${f.name}` : f.name });
-    }
-    moveItems.value = rows;
+    const moving = [moveItemOfFolder(folder)];
+    pendingMove.value = moving;
+    moveItems.value = await loadMoveTargets(moving);
     mode.value = 'move';
-  } catch {
-    ui.toast('文件夹读取失败');
+  } catch (err) {
+    ui.toast(messageOf(err, '目标读取失败'));
   }
 }
 
-async function doMove(target: string): Promise<void> {
+async function doMove(targetKey: string): Promise<void> {
   const folder = props.folder;
   if (!folder || busy.value) return;
+  const moving = pendingMove.value.length ? pendingMove.value : [moveItemOfFolder(folder)];
   busy.value = true;
   try {
-    await foldersApi.move(folder.id, target === '__root__' ? null : target);
-    finish(target === '__root__' ? '已移到根目录' : '已移动');
+    const res = await moveItemsWithUndo(moving, targetKey);
+    mode.value = '';
+    emit('done');
+    emit('close');
+    if (!res.count) ui.toast('已在该位置', 1800);
   } catch (err) {
-    ui.toast(err instanceof DavError ? err.message : '移动失败');
+    moveErrorToast(ui, err);
   } finally {
     busy.value = false;
   }
@@ -210,13 +197,15 @@ async function doMove(target: string): Promise<void> {
 function doRemove(): void {
   const folder = props.folder;
   if (!folder) return;
-  runOptimistic({
-    paths: [decodeId(folder.id)],
+  const rel = decodeId(folder.id);
+  emit('done');
+  emit('close');
+  deleteWithUndo({
+    paths: [rel],
     tree: true,
     run: () => foldersApi.trash(folder.id),
-    fail: '删除失败，条目已恢复',
+    undo: () => restoreOrigins([rel]),
   });
-  finish('已移入回收站');
 }
 </script>
 

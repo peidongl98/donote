@@ -1,11 +1,16 @@
 /**
- * 侧栏树形导航的纯计算部分。
+ * 侧栏树形导航的纯计算部分（0.4.27 统一模型：纯文件夹 + 可嵌套笔记）。
  *
- * 数据层给的是两份**扁平**清单（`FolderDTO[]` 带 `parent_id`、`NoteSummaryDTO[]` 带 `folder_id`），
- * 这里只做归堆与拉平，不碰网络、不持有状态 —— 与 `utils/folder-tree.ts` 同一路数。
+ * 数据层给的是两份扁平清单：
+ * - `FolderDTO[]`：纯文件夹 `page_id == null`；旧页面目录仍带着 `page_id`，但它由对应笔记代表，不在树上当文件夹行。
+ * - `NoteSummaryDTO[]`：每篇笔记（含旧页面笔记）；`parent_note_id` 指向父笔记，否则 `folder_id` 指向所在纯文件夹。
  *
- * 侧栏要的渲染顺序：同一层里**先文件夹、后笔记**（与 /folders 页一致），
- * 名字按中文拼音序（`localeCompare(..., 'zh')`）。
+ * 分组规则：
+ * - 根：纯文件夹（无 parent_id / parent_note_id / page_id）+ 根笔记（无 parent_note_id / folder_id）
+ * - 纯文件夹 F：子文件夹（parent_id=F 且无 parent_note_id）+ 笔记（folder_id=F 且无 parent_note_id）
+ * - 笔记 N：子文件夹（parent_note_id=N）+ 子笔记（parent_note_id=N）
+ *
+ * 同层先文件夹后笔记，各按中文名称序；笔记有子项时可像文件夹一样展开。
  */
 import type { FolderDTO, NoteSummaryDTO } from '@donote/shared';
 
@@ -13,12 +18,6 @@ export interface SidebarFolderRow {
   kind: 'folder';
   depth: number;
   folder: FolderDTO;
-  /**
-   * 目录里有 index.md 时，这里是那篇**页面**笔记的 id（该目录本身是一个页面）；
-   * 纯文件夹是 null。侧栏据此决定这一行是 📄 还是 📁、点它去哪、给哪些菜单项。
-   */
-  pageId: string | null;
-  /** 还有下一层可展开（子文件夹或笔记）。没有就不给展开箭头，免得点了没反应 */
   hasChildren: boolean;
   expanded: boolean;
 }
@@ -27,14 +26,20 @@ export interface SidebarNoteRow {
   kind: 'note';
   depth: number;
   note: NoteSummaryDTO;
+  hasChildren: boolean;
+  expanded: boolean;
 }
 
 export type SidebarRow = SidebarFolderRow | SidebarNoteRow;
 
+/** 展开态键：文件夹沿用 id（兼容旧 localStorage），笔记用 `n:<id>` */
+export function sidebarNoteKey(id: string): string {
+  return `n:${id}`;
+}
+
 /** 顶层用的桶键。base64url 编出来的 id 不会是空串，不会撞 */
 const ROOT = '';
 
-/** 按某个 key 归堆，key 为 null 的归到顶层 */
 function bucket<T>(items: T[], keyOf: (item: T) => string | null): Map<string, T[]> {
   const map = new Map<string, T[]>();
   for (const item of items) {
@@ -50,94 +55,156 @@ function byName<T>(items: T[], nameOf: (item: T) => string): T[] {
   return [...items].sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh'));
 }
 
-/**
- * 把两份扁平清单拉成「按展开状态剪枝后的行清单」。
- *
- * `expanded` 里没有的文件夹只出自己这一行，其子项不出 —— 所以折叠态下不渲染后代，
- * 也不需要递归判断可见性。
- */
 export function buildSidebarRows(
   folders: FolderDTO[],
   notes: NoteSummaryDTO[],
-  expanded: Set<string>,
+  expanded: ReadonlySet<string>,
 ): SidebarRow[] {
-  /**
-   * 页面（目录里有 index.md）在侧栏由**它的目录行**代表：那一行渲染成 📄 并链到那篇笔记。
-   * 数据层的列表里页面也是一条笔记（列表页与搜索要看得到它），所以这里必须把它从笔记桶里
-   * 剔掉 —— 否则同一条东西在树上出现两次，而且目录的「展开箭头」会指向一行点不出来的东西。
-   */
-  const pageIds = new Set(
-    folders.map((folder) => folder.page_id).filter((id): id is string => id !== null),
+  // 旧页面目录（page_id 非空）由对应笔记行代表，不作为文件夹节点出现
+  const pureFolders = folders.filter((folder) => folder.page_id == null);
+  const foldersByParent = bucket(
+    pureFolders.filter((folder) => !folder.parent_note_id),
+    (folder) => folder.parent_id,
   );
-
-  const foldersByParent = bucket(folders, (folder) => folder.parent_id);
+  const foldersByNote = bucket(
+    pureFolders.filter((folder) => Boolean(folder.parent_note_id)),
+    (folder) => folder.parent_note_id ?? null,
+  );
+  const notesByParentNote = bucket(
+    notes.filter((note) => Boolean(note.parent_note_id)),
+    (note) => note.parent_note_id ?? null,
+  );
   const notesByFolder = bucket(
-    notes.filter((note) => !pageIds.has(note.id)),
+    notes.filter((note) => !note.parent_note_id),
     (note) => note.folder_id,
   );
-  const rows: SidebarRow[] = [];
-  const emitted = new Set<string>();
 
-  const walk = (parent: string, depth: number): void => {
-    for (const folder of byName(foldersByParent.get(parent) ?? [], (item) => item.name)) {
-      if (emitted.has(folder.id)) continue; // 防环：网盘不可能有环，但截断的数据可能自指
-      emitted.add(folder.id);
-      const children =
-        (foldersByParent.get(folder.id)?.length ?? 0) +
-        (notesByFolder.get(folder.id)?.length ?? 0);
-      const open = expanded.has(folder.id);
-      rows.push({
-        kind: 'folder',
-        depth,
-        folder,
-        pageId: folder.page_id,
-        hasChildren: children > 0,
-        expanded: open,
-      });
-      if (open) walk(folder.id, depth + 1);
-    }
-    for (const note of byName(notesByFolder.get(parent) ?? [], (item) => item.title)) {
-      rows.push({ kind: 'note', depth, note });
-    }
+  const rows: SidebarRow[] = [];
+  const emittedFolders = new Set<string>();
+  const emittedNotes = new Set<string>();
+
+  const emitNote = (note: NoteSummaryDTO, depth: number): void => {
+    if (emittedNotes.has(note.id)) return;
+    emittedNotes.add(note.id);
+    const childFolders = foldersByNote.get(note.id) ?? [];
+    const childNotes = notesByParentNote.get(note.id) ?? [];
+    const declared = (note.child_note_count ?? 0) + (note.child_folder_count ?? 0);
+    const hasChildren = childFolders.length + childNotes.length > 0 || declared > 0;
+    const key = sidebarNoteKey(note.id);
+    const open = expanded.has(key);
+    rows.push({ kind: 'note', depth, note, hasChildren, expanded: open });
+    if (!open) return;
+    for (const folder of byName(childFolders, (item) => item.name)) emitFolder(folder, depth + 1);
+    for (const child of byName(childNotes, (item) => item.title)) emitNote(child, depth + 1);
   };
 
-  walk(ROOT, 0);
+  const emitFolder = (folder: FolderDTO, depth: number): void => {
+    if (emittedFolders.has(folder.id)) return;
+    emittedFolders.add(folder.id);
+    const childFolders = foldersByParent.get(folder.id) ?? [];
+    const childNotes = notesByFolder.get(folder.id) ?? [];
+    const open = expanded.has(folder.id);
+    rows.push({
+      kind: 'folder',
+      depth,
+      folder,
+      hasChildren: childFolders.length + childNotes.length > 0,
+      expanded: open,
+    });
+    if (!open) return;
+    for (const sub of byName(childFolders, (item) => item.name)) emitFolder(sub, depth + 1);
+    for (const note of byName(childNotes, (item) => item.title)) emitNote(note, depth + 1);
+  };
 
-  /**
-   * `walkTree` 有 MAX_DIRS = 300 的上限，超了会把某些目录截断在外面 ——
-   * 那种情况下「某个文件夹的父节点根本没被列出来」，只从根走会把它整棵漏掉。
-   * 兜底：把这种真孤儿挂到顶层再走一遍（`walk` 会跳过已出的行，
-   * 所以它自己的子项照样按展开状态出）。宁可位置不准，也不能让它从侧栏里消失。
-   *
-   * ⚠️ 判据必须是「父节点在不在清单里」，不能是「有没有被 emitted」——
-   * 被折叠起来的子目录同样没 emitted，那样会把整棵树一次性掀开。
-   */
-  const known = new Set(folders.map((folder) => folder.id));
-  const orphans = folders.filter((folder) => folder.parent_id && !known.has(folder.parent_id));
-  if (orphans.length) {
-    foldersByParent.set(ROOT, [...(foldersByParent.get(ROOT) ?? []), ...orphans]);
-    walk(ROOT, 0);
+  for (const folder of byName(foldersByParent.get(ROOT) ?? [], (item) => item.name)) {
+    emitFolder(folder, 0);
   }
+  for (const note of byName(notesByFolder.get(ROOT) ?? [], (item) => item.title)) {
+    emitNote(note, 0);
+  }
+
+  // 截断数据 / 孤儿兜底：父节点不在这份清单里的仍然显示在根层，别让它们消失
+  const knownFolders = new Set(pureFolders.map((folder) => folder.id));
+  const knownNotes = new Set(notes.map((note) => note.id));
+  const orphanFolders = pureFolders.filter(
+    (folder) =>
+      !emittedFolders.has(folder.id) &&
+      ((folder.parent_id && !knownFolders.has(folder.parent_id)) ||
+        (folder.parent_note_id && !knownNotes.has(folder.parent_note_id))),
+  );
+  const orphanNotes = notes.filter(
+    (note) =>
+      !emittedNotes.has(note.id) &&
+      ((note.parent_note_id && !knownNotes.has(note.parent_note_id)) ||
+        (!note.parent_note_id && note.folder_id && !knownFolders.has(note.folder_id))),
+  );
+  for (const folder of byName(orphanFolders, (item) => item.name)) emitFolder(folder, 0);
+  for (const note of byName(orphanNotes, (item) => item.title)) emitNote(note, 0);
 
   return rows;
 }
 
+export interface NodeRef {
+  kind: 'folder' | 'note';
+  id: string;
+}
+
 /**
- * 某条笔记的祖先文件夹链（从最外层往里），用来一进笔记详情就把路径展开 ——
- * 否则「当前笔记高亮」在折叠态下根本看不见（高亮的东西没渲染）。
- * 数据层已经给了 `folder_id`，逐级往上问父节点即可，不用扫整棵树。
+ * 从当前笔记往上走到根的祖先节点（不含当前笔记自己），根在前、父在后。
+ * 同时处理三种连接：笔记←parent_note_id、笔记←所在纯文件夹、文件夹←父文件夹/父笔记。
  */
-export function ancestorFolderIds(folders: FolderDTO[], folderId: string | null): string[] {
-  if (!folderId) return [];
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const chain: string[] = [];
-  let cursor: string | null = folderId;
-  // 自指/环的护栏：目录层级本身也有 MAX_DEPTH = 8
-  for (let guard = 0; cursor && guard < 64; guard++) {
-    const folder = byId.get(cursor);
-    if (!folder) break;
-    chain.unshift(folder.id);
-    cursor = folder.parent_id;
+export function ancestorTrail(
+  folders: FolderDTO[],
+  notes: NoteSummaryDTO[],
+  noteId: string,
+): NodeRef[] {
+  const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+  const noteById = new Map(notes.map((note) => [note.id, note]));
+
+  const parentOf = (ref: NodeRef): NodeRef | null => {
+    if (ref.kind === 'note') {
+      const note = noteById.get(ref.id);
+      if (!note) return null;
+      if (note.parent_note_id) return { kind: 'note', id: note.parent_note_id };
+      if (!note.folder_id) return null;
+      const folder = folderById.get(note.folder_id);
+      if (!folder) return null;
+      if (folder.page_id && folder.page_id !== note.id) return { kind: 'note', id: folder.page_id };
+      if (!folder.page_id) return { kind: 'folder', id: folder.id };
+      return null;
+    }
+    const folder = folderById.get(ref.id);
+    if (!folder) return null;
+    if (folder.parent_note_id) return { kind: 'note', id: folder.parent_note_id };
+    if (!folder.parent_id) return null;
+    const parent = folderById.get(folder.parent_id);
+    if (!parent) return null;
+    if (parent.page_id) return { kind: 'note', id: parent.page_id };
+    return { kind: 'folder', id: parent.id };
+  };
+
+  const trail: NodeRef[] = [];
+  const seen = new Set<string>([`note:${noteId}`]);
+  let cur: NodeRef | null = { kind: 'note', id: noteId };
+  for (let guard = 0; cur && guard < 64; guard += 1) {
+    const next: NodeRef | null = parentOf(cur);
+    if (!next) break;
+    const key = `${next.kind}:${next.id}`;
+    if (seen.has(key)) break;
+    seen.add(key);
+    trail.unshift(next);
+    cur = next;
   }
-  return chain;
+  return trail;
+}
+
+/** 祖先节点的展开键（文件夹 id / 笔记 `n:<id>`），侧栏 revealCurrent 用 */
+export function ancestorSidebarKeys(
+  folders: FolderDTO[],
+  notes: NoteSummaryDTO[],
+  noteId: string,
+): string[] {
+  return ancestorTrail(folders, notes, noteId).map((ref) =>
+    ref.kind === 'note' ? sidebarNoteKey(ref.id) : ref.id,
+  );
 }

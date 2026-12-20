@@ -11,6 +11,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { Editor } from '@milkdown/kit/core';
 import { useUiStore } from '@/stores/ui';
+import UiIcon from '@/components/UiIcon.vue';
 import {
   addColAfter,
   addRowAfter,
@@ -190,6 +191,31 @@ const BLOCK_TOOLS: Tool[] = [
     paths: ['M17.6 6.4H7.2l5.4 5.8-5.4 5.8h10.4', 'M19.6 9.6v4.8'],
   },
 ];
+
+/** 工具栏工具 id → UiIcon 图标名（统一 24 网格线性基准） */
+const TOOL_ICONS: Record<string, string> = {
+  bold: 'bold',
+  italic: 'italic',
+  strike: 'strike',
+  code: 'code',
+  bullet: 'bullet',
+  ordered: 'ordered',
+  task: 'checklist',
+  quote: 'quote',
+  block: 'code',
+  table: 'table',
+  link: 'link',
+  'note-link': 'noteLink',
+  image: 'image',
+  hr: 'hr',
+  mindmap: 'mindmap',
+  flowchart: 'flowchart',
+  formula: 'math',
+};
+
+function toolIcon(id: string): string {
+  return TOOL_ICONS[id] ?? 'note';
+}
 
 const HEADINGS = [
   { value: 0, label: '正文' },
@@ -415,18 +441,7 @@ function toMindmap(): void {
         @mousedown.prevent
         @click="shrinkDocFont()"
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            d="M4.5 17.2 8 7.6l3.5 9.6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path d="M5.9 13.8h4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-          <path d="M14.2 14.8h5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        </svg>
+        <UiIcon name="fontMinus" :size="18" />
       </button>
       <button
         type="button"
@@ -437,19 +452,7 @@ function toMindmap(): void {
         @mousedown.prevent
         @click="growDocFont()"
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            d="M4.5 17.2 8 7.6l3.5 9.6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path d="M5.9 13.8h4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-          <path d="M14.2 14.8h5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-          <path d="M16.8 12.2v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        </svg>
+        <UiIcon name="fontPlus" :size="18" />
       </button>
       <span class="divider" aria-hidden="true" />
 
@@ -457,9 +460,7 @@ function toMindmap(): void {
         <select :value="currentHeading" :disabled="disabled" aria-label="段落样式" @change="onHeading">
           <option v-for="h in HEADINGS" :key="h.value" :value="h.value">{{ h.label }}</option>
         </select>
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <UiIcon name="chevronDown" :size="14" />
       </label>
 
       <span class="divider" aria-hidden="true" />
@@ -477,18 +478,7 @@ function toMindmap(): void {
         @mousedown.prevent
         @click="onTool(tool)"
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            v-for="(d, i) in tool.paths"
-            :key="i"
-            :d="d"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon :name="toolIcon(tool.id)" :size="18" />
       </button>
 
       <span class="divider" aria-hidden="true" />
@@ -506,18 +496,7 @@ function toMindmap(): void {
         @mousedown.prevent
         @click="onTool(tool)"
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            v-for="(d, i) in tool.paths"
-            :key="i"
-            :d="d"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <UiIcon :name="toolIcon(tool.id)" :size="18" />
       </button>
 
       <!--
@@ -957,7 +936,7 @@ function toMindmap(): void {
 .grid-cell {
   width: 16px;
   height: 16px;
-  border-radius: 3px;
+  border-radius: var(--r-xs);
   background: var(--surface-2);
   border: 1px solid var(--surface-border);
 }

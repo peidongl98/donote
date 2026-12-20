@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -81,24 +82,7 @@ function onInput(event: Event): void {
         tabindex="-1"
         @click.prevent="revealed = !revealed"
       >
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-          <path
-            d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linejoin="round"
-          />
-          <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.5" />
-          <path
-            v-if="!revealed"
-            d="m4 20 16-16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
+        <UiIcon :name="revealed ? 'eye' : 'eyeOff'" :size="18" :stroke="1.6" />
       </button>
     </span>
     <Transition name="hint">

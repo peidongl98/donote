@@ -14,6 +14,8 @@ import { RouterView, useRoute, useRouter } from 'vue-router';
 import { useUiStore } from '@/stores/ui';
 import { useMobilePrefsStore } from '@/stores/mobile-prefs';
 import { hasBackHandler, runBack, swipeBackArmed } from './back';
+import { requestTabReselect } from './tab-reselect';
+import { haptic } from './haptic';
 
 const route = useRoute();
 const router = useRouter();
@@ -42,7 +44,13 @@ const TABS = [
 ] as const;
 
 function go(to: string): void {
-  if (route.path !== to) void router.replace(to);
+  if (route.path === to) {
+    // 再点当前 Tab：不回路由，通知页面回到顶部并刷新（列表 / 文件夹 / 搜索 / 我的各自处理）
+    haptic(4);
+    requestTabReselect();
+    return;
+  }
+  void router.replace(to);
 }
 
 /* ------------------------------ 边缘侧滑返回 ------------------------------ */
@@ -465,7 +473,7 @@ watch(
   justify-content: center;
   width: 36px;
   height: 52px;
-  border-radius: 14px;
+  border-radius: var(--r-md, 16px);
   color: var(--text);
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   border: 1px solid var(--surface-border);

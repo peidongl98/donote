@@ -35,3 +35,27 @@ export const DOC_WIDTH_MIN = LINE_PX + (BOX_PAD_PX + COLUMN_PAD_PX) * 2;
 export function clampDocWidth(px: number, available: number): number {
   return Math.min(available, Math.max(Math.min(DOC_WIDTH_MIN, available), px));
 }
+
+/* ------------------------- 持久化（0.4.29 阅读偏好） ------------------------- */
+
+export const DOC_WIDTH_KEY = 'donote.docWidth';
+
+/** 读取记住的正文框宽度（px）；没有或非法返回 null（默认满宽） */
+export function readStoredDocWidth(): number | null {
+  try {
+    const raw = Number(localStorage.getItem(DOC_WIDTH_KEY));
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 写入/清除正文框宽度：null = 恢复默认满宽 */
+export function writeStoredDocWidth(px: number | null): void {
+  try {
+    if (px === null) localStorage.removeItem(DOC_WIDTH_KEY);
+    else localStorage.setItem(DOC_WIDTH_KEY, String(Math.round(px)));
+  } catch {
+    /* 无痕模式忽略 */
+  }
+}

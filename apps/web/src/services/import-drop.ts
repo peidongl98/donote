@@ -27,6 +27,10 @@ export interface ImportResult {
   folders: number;
   /** 跳过的文件（不是 .md） */
   skipped: string[];
+  /** 导入成某篇笔记的子笔记后，那篇笔记（可能已静默升级）的最终 id */
+  parentId?: string;
+  /** 父笔记这次是否从单文件静默升级成了页面目录（调用方要同步当前路由） */
+  upgraded?: boolean;
 }
 
 export interface ImportOptions {
@@ -35,11 +39,10 @@ export interface ImportOptions {
   /** 都导到哪个文件夹下；null / 省略 = 同步根 */
   baseFolderId?: string | null;
   /**
-   * 拖进**笔记详情页**时给的落点（相对同步根的目录路径）：这些 .md 各变成一个**子页面**
-   * （`<父目录>/<名字>/index.md`），而不是同级笔记。`null` / 省略 = 老行为。
-   * 用 `null` 与 `''` 区分「没指定」（老行为）与「落在根目录」（也是子页面语义）。
+   * 拖到某篇笔记上 / 拖进笔记详情页时给的父笔记 id：这些 .md 各变成那篇笔记的**子笔记**
+   * （`notesApi.createChild`，普通笔记会由数据层静默升级）。`null` / 省略 = 按文件夹/根目录落。
    */
-  asChildPagesOf?: string | null;
+  asChildOfNoteId?: string | null;
 }
 
 interface DirEntryDto {
@@ -113,7 +116,7 @@ export async function importItems(
   items: ImportItem[],
   options: ImportOptions = {},
 ): Promise<ImportResult> {
-  const { onProgress, baseFolderId = null, asChildPagesOf = null } = options;
+  const { onProgress, baseFolderId = null, asChildOfNoteId = null } = options;
   const folderIds = new Map<string, string | null>([['', baseFolderId]]);
   const pending = items.filter((item) => MARKDOWN.test(item.rel));
   const skipped = items.filter((item) => !MARKDOWN.test(item.rel)).map((item) => item.rel);
@@ -122,24 +125,27 @@ export async function importItems(
   let done = 0;
 
   /**
-   * 拖进笔记详情页：每篇 .md 变成一个子页面。这一路**不建中间目录** ——
-   * 拖进来的散文件都落在同一个父页面下（拖文件夹进来也是全放平），
-   * 否则「拖到 A 页面下」会变成「拖出一整棵新树挂在 A 下」，与所见不符。
+   * 拖到某篇笔记下 / 笔记详情页：每篇 .md 变成那篇笔记的子笔记。这一路**不建中间目录** ——
+   * 拖进来的散文件都挂在同一个父笔记下（拖文件夹进来也是全放平）。
+   * 父笔记第一次有子项时 `createChild` 会静默升级并把 id 换掉，后续条目跟着新 id 走。
    */
-  if (asChildPagesOf !== null) {
+  if (asChildOfNoteId !== null) {
+    let parentId = asChildOfNoteId;
+    let upgraded = false;
     for (const item of pending) {
       const file = item.rel.split('/').pop() as string;
       const { title, body } = splitFrontmatter(await item.read());
-      await notesApi.createPage({
-        parent_dir: asChildPagesOf,
+      const res = await notesApi.createChild(parentId, {
         title: title ?? file.replace(MARKDOWN, ''),
         content: body,
       });
+      if (res.parent.upgraded) upgraded = true;
+      parentId = res.parent.id;
       notes += 1;
       done += 1;
       onProgress?.(done, pending.length);
     }
-    return { notes, folders, skipped };
+    return { notes, folders, skipped, parentId, upgraded };
   }
 
   const ensureFolder = async (rel: string): Promise<string | null> => {

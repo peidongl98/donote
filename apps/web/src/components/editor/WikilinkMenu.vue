@@ -399,7 +399,7 @@ onBeforeUnmount(() => {
 }
 
 .wikilink-scroll::-webkit-scrollbar-thumb {
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--surface-border);
 }
 

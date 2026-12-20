@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
-import type { FolderDTO, NoteDTO } from '@donote/shared';
-import { DavError, containerDirOf, decodeId, encodeId, foldersApi, notesApi, pageDirOf } from '@/storage/notes';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
+import type { FolderDTO, NoteDTO, NoteSummaryDTO } from '@donote/shared';
+import { DavError, containerDirOf, decodeId, encodeId, foldersApi, notesApi } from '@/storage/notes';
+import { ancestorTrail } from '@/utils/sidebar-tree';
 import { lookupTitle } from '@/utils/note-title';
 import { uploadAttachment } from '@/services/attachments';
 import { pickImage } from '@/services/pick-image';
@@ -12,15 +13,24 @@ import { useThemeStore } from '@/stores/theme';
 import { useUiStore } from '@/stores/ui';
 import AppHeader from '@/components/AppHeader.vue';
 import AppDialog from '@/components/AppDialog.vue';
+import DeskSkeleton from '@/components/DeskSkeleton.vue';
+import UiIcon from '@/components/UiIcon.vue';
+import ConflictBanner from '@/components/ConflictBanner.vue';
+import ReaderPanel from '@/components/ReaderPanel.vue';
+import ImageLightbox from '@/components/ImageLightbox.vue';
+import { readReaderPrefs, readerCssVars, writeReaderPrefs, type ReaderPrefs } from '@/services/reader-prefs';
+import { openImageLightbox } from '@/utils/lightbox';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
 import { EMPTY_SNAPSHOT, redo, undo } from '@/components/editor/commands';
-import { clampDocWidth } from '@/components/editor/doc-width';
+import { clampDocWidth, readStoredDocWidth, writeStoredDocWidth } from '@/components/editor/doc-width';
 import { buildExportHtml, saveExportHtml } from '@/services/export-html';
 import { exportPdf } from '@/services/export-pdf';
 import { saveFile } from '@/services/export-save';
 import { runOptimistic } from '@/services/optimistic';
+import { restoreDeletedPaths } from '@/services/trash-undo';
 import { clearDraft, readDraft, writeDraft } from '@/services/editor-draft';
 import { suggestTags } from '@/utils/suggest-tags';
+import { mergeBodyText } from '@/utils/body-merge';
 
 type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 
@@ -38,6 +48,8 @@ const title = ref('');
 const content = ref('');
 const status = ref<SaveStatus>('idle');
 const loading = ref(true);
+/** 这篇是不是刚从「新建」进来（路由带 ?new=1）：没动过的默认空草稿退出时不保存 */
+const freshDraft = ref(false);
 
 /**
  * 这篇的正文在不在本机。
@@ -104,15 +116,46 @@ let remoteRefresh = false;
  */
 const bodyRef = ref<HTMLElement | null>(null);
 
+let restoreFocusAfterRemote = false;
+
+/**
+ * 远端刷新重建编辑器后把焦点还回正文。
+ * Milkdown 的 .ProseMirror 是异步挂载的，nextTick 时可能还没就绪，所以轮询等它出现；
+ * 期间用户若自己点了别的控件（标题 / 标签 / 侧栏），就不再抢焦点。
+ */
+async function restoreEditorFocus(seq: number): Promise<void> {
+  // 先等 Vue 把重建的编辑器挂上去（watch 默认在 DOM 更新前跑，此刻活跃元素还是旧的 .ProseMirror）
+  await nextTick();
+  for (let i = 0; i < 40; i += 1) {
+    if (seq !== loadSeq.value) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && !bodyRef.value?.contains(active)) return;
+    const pm = bodyRef.value?.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"]');
+    if (pm && active !== pm) {
+      pm.focus();
+      if (document.activeElement === pm) return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 watch(loadSeq, () => {
   if (remoteRefresh) {
     remoteRefresh = false;
+    // 后台合并/远端刷新会重建编辑器：之前光标在正文里的话，重建完把焦点还回去，
+    // 否则用户隔了几秒想接着写，第一下按键会落到 body 上白丢。
+    if (restoreFocusAfterRemote) {
+      restoreFocusAfterRemote = false;
+      void restoreEditorFocus(loadSeq.value);
+    }
     return;
   }
   bodyRef.value?.scrollTo({ top: 0 });
 });
 
 const folders = ref<FolderDTO[]>([]);
+/** 全部笔记摘要（面包屑的祖先笔记链用） */
+const allNotes = ref<NoteSummaryDTO[]>([]);
 const sheetOpen = ref(false);
 const moveOpen = ref(false);
 const deleteOpen = ref(false);
@@ -188,80 +231,73 @@ interface Crumb {
   to?: string;
 }
 
-/** 路径逐级累积：'a/b/c' → ['a', 'a/b'] */
-function pathChain(rel: string): string[] {
-  const segments = rel.split('/').filter(Boolean);
-  const out: string[] = [];
-  let acc = '';
-  for (const segment of segments) {
-    acc = acc ? `${acc}/${segment}` : segment;
-    out.push(acc);
-  }
-  return out;
-}
-
 /**
- * 层级面包屑：`框架笔记 / 子笔记B / 当前页`。
+ * 层级面包屑：`全部 / 父笔记 / 子文件夹 / 当前笔记`。
  *
- * 页面（目录 + index.md）→ 链到那篇笔记；纯文件夹 → 链到文件夹详情；最后一段是当前这篇，
- * 不可点。回收站里的笔记没有层级可言，返回空数组让顶栏退回「回收站中的笔记」标题形态。
+ * 祖先链统一按笔记的 parent_note_id 与所在文件夹（含父笔记）向上走：
+ * 笔记 → 笔记详情；纯文件夹 → 文件夹详情；最后一段是当前这篇，不可点。
+ * 回收站里的笔记没有层级可言，返回空数组让顶栏退回「回收站中的笔记」标题形态。
  */
 const crumbs = computed<Crumb[]>(() => {
   if (isTrashed.value || loading.value) return [];
-  const rel = decodeId(noteId.value);
-  const pageDir = pageDirOf(rel);
-  // 祖先链：页面的「所在目录」就是它自己，要去掉末段才是祖先；普通笔记去掉文件名即可。
-  const ancestorDir =
-    pageDir === null
-      ? rel.slice(0, Math.max(0, rel.lastIndexOf('/')))
-      : pageDir.slice(0, Math.max(0, pageDir.lastIndexOf('/')));
-  const dirs = pathChain(ancestorDir);
-
-  const out: Crumb[] = dirs.map((dirPath) => {
-    const folder = folders.value.find((item) => decodeId(item.id) === dirPath);
-    const label = folder?.name ?? dirPath.slice(dirPath.lastIndexOf('/') + 1);
-    if (folder?.page_id) return { label, to: `/notes/${folder.page_id}` };
-    return folder ? { label, to: `/folders/${folder.id}` } : { label };
-  });
-
-  const last =
-    pageDir === null
-      ? title.value.trim() || '无标题笔记'
-      : pageDir.slice(pageDir.lastIndexOf('/') + 1);
-  out.push({ label: last });
+  const out: Crumb[] = [{ label: '全部', to: '/' }];
+  const seen = new Set<string>();
+  for (const ref of ancestorTrail(folders.value, allNotes.value, noteId.value)) {
+    if (ref.kind === 'folder') {
+      const folder = folders.value.find((item) => item.id === ref.id);
+      if (!folder) continue;
+      const key = `f:${folder.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ label: folder.name, to: `/folders/${folder.id}` });
+    } else {
+      if (ref.id === noteId.value) continue;
+      const summary = allNotes.value.find((item) => item.id === ref.id);
+      if (!summary) continue;
+      const key = `n:${summary.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ label: summary.title, to: `/notes/${summary.id}` });
+    }
+  }
+  out.push({ label: title.value.trim() || '无标题笔记' });
   return out;
 });
 
-/*
- * 「子页面」列表已经不放在正文下方了 —— 层级看侧栏树就够（Notion 也是靠侧栏看层级），
- * 正文外再列一份只是重复。「新建子页面」按钮搬进了顶栏 ⋯ 菜单，实现见 addChildPage。
- */
-
 /**
- * 文件夹列表：面包屑的每一段靠它判「这一段是页面还是纯文件夹」，所以它必须跟着当前笔记刷新 ——
- * 只在挂载时取一次的话，**换一篇笔记之后新建的那几层在列表里根本不存在**，
- * 面包屑会退化成不可点的纯文字（看起来像「点了没反应」）。
+ * 文件夹与笔记摘要：面包屑祖先链靠它们解析标签/去向，所以必须跟着当前笔记刷新 ——
+ * 换一篇笔记或新建子项后，面包屑才认得新出现的祖先。
  */
 async function loadFolders(): Promise<void> {
   try {
-    folders.value = (await foldersApi.list()).items;
+    const [folderRes, noteRes] = await Promise.all([
+      foldersApi.list(),
+      notesApi.list({ limit: 100_000 }),
+    ]);
+    folders.value = folderRes.items;
+    allNotes.value = noteRes.items;
   } catch {
     // 拉取失败只影响「移动」弹窗与面包屑，不阻塞编辑
   }
 }
 
-/** 新建子页面：页面 → 它自己的目录；普通笔记 → 它所在的目录 */
-async function addChildPage(): Promise<void> {
+/** 新建子笔记：普通笔记第一次有子项时数据层会静默升级并把父笔记 id 换掉，先同步当前路由 */
+async function addChildNote(): Promise<void> {
   if (busy.value) return;
   busy.value = true;
   try {
     await flush(); // 先把自己落盘，别让刚打的字跟着丢
-    const res = await notesApi.createPage({ parent_dir: containerDirOf(decodeId(noteId.value)) });
-    await loadFolders(); // 新目录要进列表，面包屑下一层才认得出它
-    ui.toast('已创建子页面');
-    await router.push(`/notes/${res.note.id}`);
+    const res = await notesApi.createChild(noteId.value, {});
+    const parentId = res.parent.id;
+    if (res.parent.upgraded) {
+      noteId.value = parentId;
+      await router.replace(`/notes/${parentId}`);
+    }
+    await loadFolders();
+    ui.toast('已创建子笔记');
+    await router.push(`/notes/${res.note.id}?new=1`);
   } catch {
-    ui.toast('新建子页面失败，请稍后重试');
+    ui.toast('新建子笔记失败，请稍后重试');
   } finally {
     busy.value = false;
   }
@@ -404,7 +440,19 @@ async function save(): Promise<void> {
   status.value = 'saving';
   const idBefore = noteId.value;
   const sentTitle = title.value;
-  const payload = { title: title.value.trim() || '无标题笔记', content: content.value };
+  const localBefore = content.value;
+  // 远端自动合并出的新版本还没换上屏，而用户又继续写了：上传前把两端改动合进本次保存，
+  // 不能让编辑器里的旧正文直接覆盖掉数据层刚合并进来的对方改动。
+  let payloadContent = localBefore;
+  let mergedRemotePayload = false;
+  if (pendingRemote && note.value && note.value.content === pendingRemote.base) {
+    const merged = mergeBodyText(pendingRemote.base, localBefore, pendingRemote.theirs);
+    if (merged !== null && merged !== payloadContent) {
+      payloadContent = merged;
+      mergedRemotePayload = true;
+    }
+  }
+  const payload = { title: title.value.trim() || '无标题笔记', content: payloadContent };
   try {
     const res = await notesApi.update(noteId.value, payload);
     if (res.note) {
@@ -415,6 +463,24 @@ async function save(): Promise<void> {
       if (res.note.id !== noteId.value) {
         noteId.value = res.note.id;
         await router.replace(`/notes/${noteId.value}`);
+      }
+      if (mergedRemotePayload) {
+        pendingRemote = null;
+        let target = res.note.content;
+        if (content.value !== localBefore) {
+          // 保存请求在途时用户又打了字：把这段新增改动再并到合并版上
+          const later = mergeBodyText(localBefore, content.value, target);
+          if (later !== null) target = later;
+        }
+        const domText = content.value;
+        tags.value = res.note.tags;
+        if (target !== domText) {
+          content.value = target;
+          const active = document.activeElement as HTMLElement | null;
+          restoreFocusAfterRemote = Boolean(active && active.closest('.ProseMirror'));
+          remoteRefresh = true;
+          loadSeq.value += 1;
+        }
       }
     }
     status.value = 'saved';
@@ -614,14 +680,42 @@ function stopSaving(): void {
   clearDraft(noteId.value);
 }
 
+/** 默认标题（未命名 / 未命名 2 / 无标题笔记）且正文为空：新建后什么都没写 */
+function isFreshBlank(): boolean {
+  if (!freshDraft.value || loading.value || isTrashed.value) return false;
+  return /^(未命名|无标题笔记)( \d+)?$/.test(title.value.trim()) && !content.value.trim();
+}
+
+/**
+ * 不保存这次新建：清掉定时器与草稿，再把刚建的文件（页面则整个目录）从本地与云端丢弃。
+ * 不动 `removed`：同组件换篇（watch route param）之后还要能正常编辑下一篇。
+ */
+async function discardFresh(): Promise<void> {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  clearDraft(noteId.value);
+  status.value = 'idle';
+  const id = noteId.value;
+  freshDraft.value = false;
+  try {
+    await notesApi.discardDraft(id);
+  } catch {
+    /* 丢弃失败不拦着离开 */
+  }
+}
+
 function softDelete(): void {
   stopSaving();
   deleteOpen.value = false;
+  const rel = decodeId(noteId.value);
   runOptimistic({
-    paths: [decodeId(noteId.value)],
+    paths: [rel],
     run: () => notesApi.remove(noteId.value),
     done: '已移入回收站',
     fail: '删除失败，条目已恢复',
+    undo: () => restoreDeletedPaths([rel]),
   });
   void router.replace('/');
 }
@@ -660,9 +754,22 @@ onMounted(async () => {
   window.addEventListener('blur', onWindowBlur);
   // 缩放窗口 → 正文框回默认宽度（见 resetDocWidthOnResize）
   window.addEventListener('resize', resetDocWidthOnResize);
+  freshDraft.value = route.query.new === '1';
   await load();
   await loadTitleIndex();
   await loadFolders();
+  await nextTick();
+  decorateEditorImages();
+  if (bodyRef.value && typeof MutationObserver !== 'undefined') {
+    imgObserver = new MutationObserver(() => decorateEditorImages());
+    imgObserver.observe(bodyRef.value, { childList: true, subtree: true });
+  }
+});
+
+/** 离开路由（返回箭头 / 面包屑 / 侧栏跳走）：没动过的新建草稿不保存，直接丢弃后再走 */
+onBeforeRouteLeave(async () => {
+  if (isFreshBlank()) await discardFresh();
+  return true;
 });
 
 /**
@@ -696,6 +803,87 @@ watch(
  * 防抖是因为一次对账会连着改好几条，没必要每条都去问这一篇。
  */
 let remoteCheck: ReturnType<typeof setTimeout> | null = null;
+/** 静默期：最后一次输入后至少停这么久才把另一端的变化换进编辑器，避免打断正在输入的手 */
+const REMOTE_QUIET_MS = 3000;
+let remoteStaleTries = 0;
+/** 数据层已合并出、但屏上编辑器还没换上的远端版本（静默期 / 正在输入时先留作下次保存前合并） */
+let pendingRemote: { base: string; theirs: string } | null = null;
+/** 每次 dataVersion 后允许做一次探测（即便正在输入/保存，也先知道有没有远端合并版要保住） */
+let remoteProbePending = false;
+
+/** 条件未就绪（保存中 / 有未保存改动 / 仍在输入静默期）时，安排下一次检查 */
+function scheduleRemoteCheck(delay = 800): void {
+  if (remoteCheck) clearTimeout(remoteCheck);
+  remoteCheck = setTimeout(() => {
+    remoteCheck = null;
+    void runRemoteCheck();
+  }, delay);
+}
+
+function remoteNotReady(): boolean {
+  return saving || status.value === 'dirty' || Date.now() - lastEditAt < REMOTE_QUIET_MS;
+}
+
+function remoteBusyDelay(): number {
+  if (saving || status.value === 'dirty') return 600;
+  const quietLeft = REMOTE_QUIET_MS - (Date.now() - lastEditAt);
+  return Math.max(200, Math.min(quietLeft + 120, 1000));
+}
+
+async function runRemoteCheck(): Promise<void> {
+  if (loading.value || !noteId.value || !sync.usable) return;
+  const checkId = noteId.value;
+  const shouldProbe = remoteProbePending;
+  remoteProbePending = false;
+  if (remoteNotReady() && !shouldProbe) {
+    scheduleRemoteCheck(remoteBusyDelay());
+    return;
+  }
+  const res = await notesApi.get(noteId.value).catch(() => null);
+  if (!res || noteId.value !== checkId) return;
+  // 数据层自动合并后（受静默保护还没换屏）先把合并版记下来，供下一次保存前 3 路合并正文
+  if (note.value && res.note.content !== note.value.content && res.note.content !== content.value) {
+    if (res.note.updated_at >= (note.value.updated_at ?? 0)) {
+      pendingRemote = { base: note.value.content, theirs: res.note.content };
+    }
+  }
+  // 读取期间用户又输入了 / 自动保存开始了：这时替换会覆盖未保存内容，等静默后再来
+  if (remoteNotReady()) {
+    scheduleRemoteCheck(remoteBusyDelay());
+    return;
+  }
+  // 内容真变了才重建编辑器 —— 一样的话只对齐元数据（tags / updated），不丢光标
+  const changed = res.note.content !== content.value || res.note.title !== title.value;
+  if (!changed) {
+    note.value = res.note;
+    tags.value = res.note.tags;
+    pendingRemote = null;
+    remoteStaleTries = 0;
+    return;
+  }
+  /*
+   * 自动合并后的版本：merge3 的 updated = max(本地, 远端) 可能正好等于本地保存时间，
+   * 所以不能再要求 updated_at 严格大于本地 —— 以内容是否不同为准。
+   * 只有拿到明显更旧的副本时才暂缓（对账时序里的旧副本），给数据层一点时间换新，最多让几轮。
+   */
+  if (res.note.updated_at < (note.value?.updated_at ?? 0)) {
+    if (remoteStaleTries < 4) {
+      remoteStaleTries += 1;
+      scheduleRemoteCheck(900);
+    }
+    return;
+  }
+  remoteStaleTries = 0;
+  pendingRemote = null;
+  const active = document.activeElement as HTMLElement | null;
+  restoreFocusAfterRemote = Boolean(active && active.closest('.ProseMirror'));
+  note.value = res.note;
+  title.value = res.note.title;
+  content.value = res.note.content;
+  tags.value = res.note.tags;
+  remoteRefresh = true;
+  loadSeq.value += 1;
+}
 
 watch(
   () => sync.dataVersion,
@@ -706,37 +894,8 @@ watch(
      * 不跟着重取一次，链接会一直标红（或该红的没红）直到重新进页面。
      */
     void loadTitleIndex();
-    if (remoteCheck) clearTimeout(remoteCheck);
-    remoteCheck = setTimeout(async () => {
-      remoteCheck = null;
-      if (loading.value || saving || status.value === 'dirty') return;
-      if (!noteId.value || !sync.usable) return;
-      /*
-       * 手刚离开不算「没在编辑」。打字是断断续续的：停 1 秒看一眼，status 还不是 dirty，
-       * 但这时把正文换成另一份，等于把刚写的抹掉 —— 所以按秒级静默期再挡一道。
-       */
-      if (Date.now() - lastEditAt < 3000) return;
-      const res = await notesApi.get(noteId.value).catch(() => null);
-      if (!res) return;
-      // 内容真变了才重建编辑器 —— 一样的话重建等于白丢一次光标
-      if (res.note.content === content.value && res.note.title === title.value) return;
-      /*
-       * 🔴 只认「比本地这份新」的云端版本。
-       *
-       * 对账/作废副本的时序里，`get` 有可能拿到的是本次写入之前的旧副本
-       * （手机上那条通道要过一层原生 http 桥，慢一拍就更容易撞上）。
-       * 旧副本一旦被当成「云端换了版本」应用下去，表现就是：正文退回几秒前、
-       * 编辑器整个重建、滚动位置回到最顶端 —— 用户看到的是「突然跳回顶部，刚写的没了」。
-       * mtime 比本地这份旧或相同，一律不动。
-       */
-      if (res.note.updated_at <= (note.value?.updated_at ?? 0)) return;
-      note.value = res.note;
-      title.value = res.note.title;
-      content.value = res.note.content;
-      tags.value = res.note.tags;
-      remoteRefresh = true;
-      loadSeq.value += 1;
-    }, 800);
+    remoteProbePending = true;
+    scheduleRemoteCheck(800);
   },
 );
 
@@ -756,12 +915,93 @@ watch(
   () => (route.name === 'note' ? String(route.params.id) : ''),
   async (id) => {
     if (!id || id === noteId.value) return;
-    await flush(); // 上一篇还没写完的先落盘，否则那些字会跟着丢
+    // 上一篇还没写完的先落盘，否则那些字会跟着丢；没动过的新建草稿直接丢弃不保存
+    if (isFreshBlank()) await discardFresh();
+    else await flush();
     noteId.value = id;
+    freshDraft.value = route.query.new === '1';
     note.value = null;
+    pendingRemote = null;
+    remoteProbePending = false;
     await load();
   },
 );
+/* ------------------------------ 阅读偏好（0.4.29） ------------------------------ */
+
+const readerPrefs = ref<ReaderPrefs>(readReaderPrefs());
+const readerOpen = ref(false);
+const readerVars = computed(() => readerCssVars(readerPrefs.value));
+const bodyStyle = computed<Record<string, string>>(() => ({
+  ...readerVars.value,
+  ...(docWidth.value === null ? {} : { width: `min(${docWidth.value}px, 100%)` }),
+}));
+
+function applyReaderPrefs(next: ReaderPrefs): void {
+  readerPrefs.value = next;
+  writeReaderPrefs(next);
+}
+
+function applyReaderWidth(width: number | null): void {
+  docWidth.value = width;
+  writeStoredDocWidth(width);
+}
+
+function resetDocWidth(): void {
+  docWidth.value = null;
+  writeStoredDocWidth(null);
+}
+
+/**
+ * 冲突快照处理后：清掉待落盘的定时器，按结果重新读一遍。
+ * adopt-remote 若对方标题不同会改名换 note id（数据层回传 newId），先同步当前路由再重载。
+ */
+async function onConflictResolved(action: 'adopt-remote' | 'keep-local' | 'dismiss', newId?: string): Promise<void> {
+  if (action === 'dismiss') {
+    sync.bumpData();
+    return;
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  status.value = 'idle';
+  if (action === 'adopt-remote' && newId && newId !== noteId.value) {
+    noteId.value = newId;
+    await router.replace(`/notes/${newId}`);
+  }
+  await load();
+  await loadBacklinks();
+  sync.bumpData();
+}
+
+/** 正文图片点击 → 灯箱（点链接不触发） */
+function onBodyClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null;
+  const img = target?.closest?.('img') as HTMLImageElement | null;
+  if (!img || !bodyRef.value?.contains(img)) return;
+  if (target?.closest?.('a')) return;
+  // ProseMirror 会用不可见的 .ProseMirror-separator 图片占位，不算正文图片
+  if (img.classList.contains('ProseMirror-separator')) return;
+  const imgs = Array.from(
+    bodyRef.value.querySelectorAll<HTMLImageElement>('.donote-surface img:not(.ProseMirror-separator)'),
+  );
+  const urls = imgs.map((item) => item.currentSrc || item.src);
+  if (!urls.length) return;
+  event.preventDefault();
+  openImageLightbox(urls, Math.max(0, imgs.indexOf(img)));
+}
+
+/** 编辑器内图片懒加载 / 异步解码（ProseMirror 渲染的 img 不带这俩属性，挂载后补上） */
+let imgObserver: MutationObserver | null = null;
+function decorateEditorImages(): void {
+  bodyRef.value
+    ?.querySelectorAll<HTMLImageElement>('.donote-surface img:not(.ProseMirror-separator)')
+    .forEach((img) => {
+      if (!img.hasAttribute('loading')) img.setAttribute('loading', 'lazy');
+      if (!img.hasAttribute('decoding')) img.setAttribute('decoding', 'async');
+    });
+}
+
 /* ------------------------------ 正文框宽度 ------------------------------ */
 
 /**
@@ -785,7 +1025,7 @@ function onWindowBlur(): void {
 }
 
 /** 当前框宽，px；null = 默认（内容区满宽） */
-const docWidth = ref<number | null>(null);
+const docWidth = ref<number | null>(readStoredDocWidth());
 
 /**
  * 窗口一缩放就回默认宽度。
@@ -838,6 +1078,7 @@ function startWidthResize(e: PointerEvent): void {
     handle.removeEventListener('pointerup', finish);
     handle.removeEventListener('pointercancel', finish);
     root.removeAttribute('data-resizing');
+    writeStoredDocWidth(docWidth.value);
   };
   handle.addEventListener('pointermove', move);
   handle.addEventListener('pointerup', finish);
@@ -850,6 +1091,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('resize', resetDocWidthOnResize);
   if (remoteCheck) clearTimeout(remoteCheck);
+  if (imgObserver) imgObserver.disconnect();
+  imgObserver = null;
   editing.leave(noteId.value);
   void flush();
 });
@@ -892,11 +1135,7 @@ onBeforeUnmount(() => {
           @mousedown.prevent
           @click="undo(editor)"
         >
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none"
-            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 14 4 9l5-5" />
-            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-          </svg>
+          <UiIcon name="undo" :size="18" />
         </button>
         <button
           class="icon-btn"
@@ -907,11 +1146,7 @@ onBeforeUnmount(() => {
           @mousedown.prevent
           @click="redo(editor)"
         >
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none"
-            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m15 14 5-5-5-5" />
-            <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
-          </svg>
+          <UiIcon name="redo" :size="18" />
         </button>
         <button
           class="icon-btn mode-btn"
@@ -921,24 +1156,11 @@ onBeforeUnmount(() => {
           :disabled="loading"
           @click="toggleMode"
         >
-          <!-- 切到源码：一对尖括号；切回来：一只眼睛 -->
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none"
-            stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <template v-if="mode === 'wysiwyg'">
-              <path d="M9.5 7 4.5 12l5 5M14.5 7l5 5-5 5" />
-            </template>
-            <template v-else>
-              <path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" />
-              <circle cx="12" cy="12" r="2.6" />
-            </template>
-          </svg>
+          <!-- 切到源码：尖括号；切回来：眼睛 -->
+          <UiIcon :name="mode === 'wysiwyg' ? 'code' : 'eye'" :size="18" />
         </button>
         <button class="more" type="button" aria-label="更多操作" @click="sheetOpen = true">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <circle cx="5" cy="12" r="1.6" fill="currentColor" />
-            <circle cx="12" cy="12" r="1.6" fill="currentColor" />
-            <circle cx="19" cy="12" r="1.6" fill="currentColor" />
-          </svg>
+          <UiIcon name="more" :size="20" />
         </button>
       </template>
     </AppHeader>
@@ -952,7 +1174,8 @@ onBeforeUnmount(() => {
       ref="bodyRef"
       class="body"
       :class="{ 'is-resizable': ctrlDown }"
-      :style="docWidth === null ? undefined : { width: `${docWidth}px` }"
+      :style="bodyStyle"
+      @click="onBodyClick"
     >
       <input
         v-model="title"
@@ -998,12 +1221,20 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <!-- 加载期说清在等什么：没缓存的那一篇要等一次出网请求，不给字就是「没反应」 -->
+      <!-- 加载期同形骨架 + 说明在等什么：没缓存的那一篇要等一次出网请求，不给字就是「没反应」 -->
       <div v-if="loading" class="skeleton">
+        <DeskSkeleton kind="editor" />
         <p class="load-hint">{{ cachedHere ? '正在从本机读取…' : '本机未缓存，正在从网盘读取…' }}</p>
       </div>
 
       <template v-else>
+        <ConflictBanner
+          :note-id="noteId"
+          :current-title="title"
+          :current-content="content"
+          @resolved="onConflictResolved"
+        />
+
         <!--
           反向链接：谁的正文里写了 [[这篇的标题]]。
           一行、默认收起；一条都没有时整行不渲染（Notion 也是这样）。放在正文顶部。
@@ -1015,22 +1246,7 @@ onBeforeUnmount(() => {
             :aria-expanded="backlinksOpen"
             @click="backlinksOpen = !backlinksOpen"
           >
-            <svg
-              viewBox="0 0 24 24"
-              width="14"
-              height="14"
-              aria-hidden="true"
-              :class="{ 'is-open': backlinksOpen }"
-            >
-              <path
-                d="m9 6 6 6-6 6"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <UiIcon name="chevron" :size="14" :class="{ 'is-open': backlinksOpen }" />
             {{ backlinks.length }} 篇笔记提到这里
           </button>
           <ul v-if="backlinksOpen" class="backlink-list">
@@ -1071,13 +1287,13 @@ onBeforeUnmount(() => {
           class="width-grip is-left"
           aria-hidden="true"
           @pointerdown="startWidthResize"
-          @dblclick="docWidth = null"
+          @dblclick="resetDocWidth"
         />
         <div
           class="width-grip is-right"
           aria-hidden="true"
           @pointerdown="startWidthResize"
-          @dblclick="docWidth = null"
+          @dblclick="resetDocWidth"
         />
       </template>
     </div>
@@ -1099,9 +1315,17 @@ onBeforeUnmount(() => {
               type="button"
               class="sheet-item"
               :disabled="isTrashed || loading || busy"
-              @click="sheetOpen = false; addChildPage()"
+              @click="sheetOpen = false; addChildNote()"
             >
-              新建子页面
+              新建子笔记
+            </button>
+            <button
+              type="button"
+              class="sheet-item"
+              :disabled="isTrashed"
+              @click="sheetOpen = false; readerOpen = true"
+            >
+              阅读设置
             </button>
             <button
               type="button"
@@ -1247,6 +1471,17 @@ onBeforeUnmount(() => {
         <span>不再提示</span>
       </label>
     </AppDialog>
+
+    <ReaderPanel
+      :open="readerOpen"
+      :prefs="readerPrefs"
+      :width="docWidth"
+      @update:prefs="applyReaderPrefs"
+      @update:width="applyReaderWidth"
+      @close="readerOpen = false"
+    />
+
+    <ImageLightbox />
   </div>
 </template>
 
@@ -1397,6 +1632,7 @@ onBeforeUnmount(() => {
 }
 
 .body {
+  transition: width var(--dur) var(--ease-smooth);
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -1474,6 +1710,12 @@ onBeforeUnmount(() => {
   opacity: 0.55;
 }
 
+/* 聚焦时不画全局 :focus-visible 描边：标题紧贴正文框，蓝框底边会压在正文框上沿 */
+.title-input:focus,
+.title-input:focus-visible {
+  outline: none;
+}
+
 /* 插图失败时的内联提示：就地说明，不弹层 */
 .inline-note {
   padding: 8px 12px;
@@ -1507,12 +1749,13 @@ onBeforeUnmount(() => {
 .skeleton {
   flex: 1 1 auto;
   min-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
   border-radius: var(--r-lg);
   background: var(--surface);
   border: 1px solid var(--surface-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .load-hint {
@@ -1642,6 +1885,7 @@ onBeforeUnmount(() => {
 .tag-input:focus {
   border-style: solid;
   border-color: var(--accent-ring);
+  outline: none;
 }
 
 /*

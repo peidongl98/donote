@@ -17,6 +17,8 @@ export interface DropPoint {
   key: string;
   /** 目标目录 id；null = 同步根 */
   folderId: string | null;
+  /** 落在笔记行上时的目标笔记 id（导入走 createChild；内部搬移暂不支持） */
+  noteId: string | null;
   kind: 'folder' | 'note' | 'root';
   /** 落点那一行显示的名字，用于「放到 X」这类提示 */
   label: string;
@@ -41,6 +43,7 @@ export function resolveDropPoint(x: number, y: number): DropPoint | null {
   return {
     key: hit.dataset.dropKey ?? '',
     folderId: raw || null,
+    noteId: hit.dataset.dropNote || null,
     kind:
       hit.dataset.dropKind === 'root'
         ? 'root'

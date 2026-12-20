@@ -30,6 +30,13 @@ function check(name, ok, detail = '') {
   H.mock.mkdir('课程/空');
   H.mock.putNote('课程/期中/周报', '周报正文内容，记录这一周的事情。');
   H.mock.putNote('顶层笔记', '顶层笔记的摘要内容。');
+  // 统一笔记模型：旧「目录 + index.md」形态也是普通笔记，可带子笔记/子文件夹
+  H.mock.mkdir('老目录笔记');
+  H.mock.mkdir('老目录笔记/子书本');
+  H.mock.mkdir('老目录笔记/子夹');
+  H.mock.putNote('老目录笔记/index', '老目录笔记的正文。');
+  H.mock.putNote('老目录笔记/子书本/index', '子书本正文。');
+  H.mock.putNote('老目录笔记/子笔记一', '子笔记一正文。');
   require('fs').mkdirSync(SHOTS, { recursive: true });
   console.log('  移动端套件需要先在另一个终端起 DONOTE_WEB_MOBILE=1 pnpm --filter @donote/web exec vite --port 5174');
 
@@ -93,14 +100,14 @@ function check(name, ok, detail = '') {
     const chips1 = await page.locator('.m-pathbar .m-path-chip').allInnerTexts();
     check('进入文件夹显示路径条（全部 / 课程）', chips1.join('/') === '全部/课程', chips1.join('/'));
     const heads = await page.locator('.m-section-head .label').allInnerTexts();
-    check('文件夹内容按「子文件夹 / 笔记」分组', heads.includes('子文件夹'), heads.join('|'));
+    check('文件夹内容按「文件夹 / 笔记」分组', heads.includes('文件夹') && !heads.includes('子文件夹'), heads.join('|'));
     await page.screenshot({ path: SHOTS + '/05-folder-open.png' });
     await page.locator('.m-folder-row').filter({ hasText: '期中' }).first().click();
     await page.waitForTimeout(700);
     const chips2 = await page.locator('.m-pathbar .m-path-chip').allInnerTexts();
     check('嵌套路径条显示三层（全部 / 课程 / 期中）', chips2.join('/') === '全部/课程/期中', chips2.join('/'));
     const hasNoteSection = (await page.locator('.m-section-head .label').allInnerTexts()).includes('笔记');
-    check('进入深层文件夹分「子文件夹 / 笔记」两组', hasNoteSection);
+    check('进入深层文件夹分「文件夹 / 笔记」两组', hasNoteSection);
     await page.locator('.m-pathbar .m-path-chip').filter({ hasText: '课程' }).click();
     await page.waitForTimeout(600);
     const chips3 = await page.locator('.m-pathbar .m-path-chip').allInnerTexts();
@@ -566,6 +573,787 @@ function check(name, ok, detail = '') {
       androidBridgeSeen && Math.abs(androidDragX) < 1 && /\/m\/note\//.test(androidAfterPath),
       `bridge=${androidBridgeSeen} dragX=${androidDragX} path=${androidAfterPath}`,
     );
+
+    // 6e) 统一笔记模型：文件夹 Tab = 文件夹 + 笔记；任意笔记可新建子笔记并静默升级；旧页面形态行为一致
+    const longPressEl = async (locator) => {
+      await locator.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(200);
+      const box = await locator.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(650);
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+    };
+    await page.goto(BASE + '/m/folders', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-folders', { timeout: 15000 });
+    await page.waitForTimeout(900);
+    if (await page.locator('.m-pathbar').count()) {
+      await page.locator('.m-pathbar .m-path-chip').first().click();
+      await page.waitForTimeout(500);
+    }
+    const folderTabText = await page.locator('.m-folders').innerText();
+    check('统一：文件夹 Tab 无「页面 / 子页面 / 新建页面」文案', !/页面/.test(folderTabText), folderTabText.match(/.{0,8}页面.{0,8}/g)?.join('|') || '');
+    const oldPageRow = page.locator('.m-folders .m-note-row').filter({ hasText: '老目录笔记' }).first();
+    await oldPageRow.waitFor({ timeout: 8000 });
+    const oldPageBadge = await oldPageRow.locator('.m-row-children').innerText().catch(() => '');
+    const oldPageDrillCount = await oldPageRow.locator('xpath=..').locator('.note-drill').count();
+    check('统一：旧目录页面笔记作为笔记行（徽标 3 个子项 + 下钻按钮）', oldPageBadge === '3 个子项' && oldPageDrillCount === 1, `${oldPageBadge} drill=${oldPageDrillCount}`);
+    await oldPageRow.locator('xpath=..').locator('.note-drill').click();
+    await page.waitForSelector('.m-pathbar', { timeout: 6000 });
+    await page.waitForTimeout(500);
+    const oldChips = (await page.locator('.m-pathbar .m-path-chip').allInnerTexts()).join('/');
+    const oldFolders = await page.locator('.m-folders .m-folder-row .m-row-title').allInnerTexts();
+    const oldNotes = await page.locator('.m-folders .m-note-row .m-row-title').allInnerTexts();
+    check(
+      '统一：旧目录页面笔记下钻显示它的子文件夹与子笔记',
+      oldChips === '全部/老目录笔记' && oldFolders.includes('子夹') && oldNotes.includes('子书本') && oldNotes.includes('子笔记一'),
+      `${oldChips} folders=${oldFolders.join(',')} notes=${oldNotes.join(',')}`,
+    );
+    await page.locator('.m-pathbar .m-path-chip').first().click();
+    await page.waitForTimeout(500);
+    await page.locator('.m-fab-wrap .m-fab').click();
+    await page.waitForTimeout(350);
+    const mergePills = (await page.locator('.m-fab-pill').allInnerTexts()).map((x) => x.replace(/\s+/g, ''));
+    check(
+      '统一：FAB 仅两枚（新建文件夹 / 新建笔记），无新建页面',
+      mergePills.length === 2 && mergePills.includes('新建文件夹') && mergePills.includes('新建笔记'),
+      mergePills.join(' | '),
+    );
+    await page.locator('.m-fab-pill').filter({ hasText: '新建笔记' }).click();
+    await page.waitForURL(/\/m\/edit\//, { timeout: 10000 });
+    await page.waitForSelector('.m-title', { timeout: 10000 });
+    await page.waitForTimeout(500);
+    await page.locator('.m-title').fill('E2E父笔记');
+    await page.locator('.m-edit .ProseMirror').click();
+    await page.keyboard.type('E2E父正文');
+    await page.waitForTimeout(1500);
+    await page.waitForFunction(() => document.querySelector('.m-edit .state')?.textContent?.includes('已保存'), undefined, { timeout: 10000 });
+    await page.locator('.m-edit .m-action').click();
+    await page.waitForSelector('.m-folders', { timeout: 10000 });
+    await page.waitForTimeout(900);
+    const parentRow = page.locator('.m-folders .m-note-row').filter({ hasText: 'E2E父笔记' }).first();
+    await parentRow.waitFor({ timeout: 8000 });
+    await longPressEl(parentRow);
+    await page.waitForSelector('.m-sheet', { timeout: 5000 });
+    await page.waitForTimeout(250);
+    const mergedActionItems = await page.locator('.m-sheet .m-sheet-item').allInnerTexts();
+    check('统一：笔记长按菜单含「新建子笔记」且无页面文案', mergedActionItems.some((x) => x.includes('新建子笔记')) && !mergedActionItems.join('|').includes('页面'), mergedActionItems.join('|'));
+    await page.locator('.m-sheet .m-sheet-item').filter({ hasText: '新建子笔记' }).click();
+    await page.waitForURL(/\/m\/edit\//, { timeout: 10000 });
+    await page.waitForTimeout(600);
+    check(
+      '统一：普通笔记新建子笔记时静默升级为 目录/index.md，子笔记进编辑页',
+      H.mock.NODES.has('E2E父笔记/index.md') && !H.mock.NODES.has('E2E父笔记.md') && page.url().includes('?new=1'),
+      page.url(),
+    );
+    await page.waitForSelector('.m-title', { timeout: 10000 });
+    await page.waitForTimeout(500);
+    await page.locator('.m-title').fill('E2E子笔记');
+    await page.locator('.m-edit .ProseMirror').click();
+    await page.keyboard.type('E2E子正文');
+    await page.waitForTimeout(1500);
+    await page.waitForFunction(() => document.querySelector('.m-edit .state')?.textContent?.includes('已保存'), undefined, { timeout: 10000 });
+    await page.locator('.m-edit .m-action').click();
+    await page.waitForSelector('.m-folders', { timeout: 10000 });
+    await page.waitForTimeout(1000);
+    const parentRow2 = page.locator('.m-folders .m-note-row').filter({ hasText: 'E2E父笔记' }).first();
+    await parentRow2.waitFor({ timeout: 8000 });
+    const childBadge = await parentRow2.locator('.m-row-children').innerText().catch(() => '');
+    const rootTitlesAfter = await page.locator('.m-folders .m-note-row .m-row-title').allInnerTexts();
+    check(
+      '统一：返回文件夹 Tab 父笔记带「1 篇子笔记」+下钻，子笔记不在根级重复',
+      childBadge === '1 篇子笔记' && !rootTitlesAfter.includes('E2E子笔记') && (await parentRow2.locator('xpath=..').locator('.note-drill').count()) === 1,
+      `${childBadge} roots=${rootTitlesAfter.join(',')}`,
+    );
+    await parentRow2.locator('xpath=..').locator('.note-drill').click();
+    await page.waitForSelector('.m-pathbar', { timeout: 6000 });
+    await page.waitForTimeout(500);
+    const childChips = (await page.locator('.m-pathbar .m-path-chip').allInnerTexts()).join('/');
+    const childTitles = await page.locator('.m-folders .m-note-row .m-row-title').allInnerTexts();
+    check(
+      '统一：笔记容器路径条 全部/父笔记，可下钻看到子笔记',
+      childChips === '全部/E2E父笔记' && childTitles.includes('E2E子笔记'),
+      `${childChips} :: ${childTitles.join(',')}`,
+    );
+
+    // 6f) 0.4.28 移动端：移入笔记目标树与撤销 / 批量删除撤销 toast / 搜索高亮+筛选+最近搜索 / 回收站多选批量
+    await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const mk = async (title, content, tags) => {
+        const r = await notesApi.create({ title, content });
+        if (tags && tags.length) {
+          // 等创建落地后再写标签，避免 create→update 连发偶发冲突副本
+          await wait(240);
+          await notesApi.update(r.note.id, { tags });
+          await wait(140);
+        }
+      };
+      await mk('撤销移动源', '准备移入另一篇笔记。');
+      await mk('撤销目标笔记', '作为被移入的目标笔记。');
+      await mk('撤销删除源', '批量删除后可撤销。');
+      await mk('火星预算计划', '计划一次极光之旅，预算两万元。', ['旅行']);
+      await mk('月度复盘', '本周提到火星与搜索高亮。', ['复盘']);
+      await mk('火星纪要', '讨论里程碑与排期。', ['会议']);
+      await mk('随手记', '这里没有那个关键词。', ['火星']);
+      await mk('回收甲', '回收站批量恢复甲。');
+      await mk('回收乙', '回收站批量恢复乙。');
+    });
+    const waitNodes = async (fn, timeout = 6000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeout) {
+        if (fn(H.mock.NODES)) return true;
+        await page.waitForTimeout(100);
+      }
+      return false;
+    };
+
+    // (1) 移入笔记：目标树（根 / 文件夹 / 笔记、当前置灰打勾、排除自己）→ note→note 升级 → 撤销
+    await page.goto(BASE + '/m/folders', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-folders .m-card .m-row', { timeout: 15000 });
+    await page.waitForTimeout(700);
+    if (await page.locator('.m-pathbar').count()) {
+      await page.locator('.m-pathbar .m-path-chip').first().click();
+      await page.waitForTimeout(450);
+    }
+    await longPressEl(page.locator('.m-folders .m-note-row').filter({ hasText: '撤销移动源' }).first());
+    await page.waitForSelector('.m-sheet', { timeout: 5000 });
+    await page.waitForTimeout(300);
+    await page.locator('.m-sheet .m-sheet-item').filter({ hasText: '移动到文件夹' }).click();
+    await page.waitForFunction(() => document.querySelector('.m-sheet h2')?.textContent?.trim() === '移动到', undefined, { timeout: 8000 });
+    await page.waitForTimeout(450);
+    const moveSheetInfo = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('.m-sheet .m-sheet-item:not(.m-sheet-cancel)')];
+      return {
+        labels: items.map((el) => el.querySelector('.m-sheet-label')?.textContent?.trim() || ''),
+        icons: items.every((el) => !!el.querySelector('.m-sheet-ico')),
+        current: document.querySelector('.m-sheet .m-sheet-item.is-current .m-sheet-label')?.textContent?.trim() || '',
+        currentDisabled: document.querySelector('.m-sheet .m-sheet-item.is-current')?.disabled === true,
+        currentNote: document.querySelector('.m-sheet .m-sheet-item.is-current .m-sheet-note')?.textContent?.trim() || '',
+      };
+    });
+    await page.locator('.m-sheet .m-sheet-item').filter({ hasText: '撤销目标笔记' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已移动 1 项'), undefined, { timeout: 8000 });
+    await page.waitForTimeout(200);
+    const moveToast = await page.evaluate(() => ({ msg: document.querySelector('.toast-msg')?.textContent || '', act: document.querySelector('.toast-act')?.textContent?.trim() || '' }));
+    const moveNodes = await waitNodes((n) => n.has('撤销目标笔记/index.md') && n.has('撤销目标笔记/撤销移动源.md') && !n.has('撤销目标笔记.md') && !n.has('撤销移动源.md'));
+    await page
+      .waitForFunction(() => ![...document.querySelectorAll('.m-folders .m-note-row .m-row-title')].some((el) => el.textContent.includes('撤销移动源')), undefined, { timeout: 8000 })
+      .catch(() => {});
+    await page.waitForTimeout(300);
+    const movedTargetRow = page.locator('.m-folders .m-note-row').filter({ hasText: '撤销目标笔记' }).first();
+    const movedBadge = await movedTargetRow.locator('.m-row-children').innerText().catch(() => '');
+    const movedDrill = await movedTargetRow.locator('xpath=..').locator('.note-drill').count();
+    check(
+      '移入笔记：目标树含根/文件夹/笔记与图标，当前根目录置灰「当前」，自己不在目标里；移入后目标升级 index.md、带「1 篇子笔记」+下钻、toast 带撤销',
+      moveSheetInfo.labels.includes('根目录') &&
+        moveSheetInfo.labels.includes('侧滑夹') &&
+        moveSheetInfo.labels.includes('撤销目标笔记') &&
+        moveSheetInfo.labels.includes('E2E父笔记') &&
+        !moveSheetInfo.labels.includes('撤销移动源') &&
+        moveSheetInfo.icons &&
+        moveSheetInfo.current === '根目录' &&
+        moveSheetInfo.currentDisabled &&
+        moveSheetInfo.currentNote === '当前' &&
+        moveToast.msg === '已移动 1 项' &&
+        moveToast.act === '撤销' &&
+        moveNodes &&
+        movedBadge === '1 篇子笔记' &&
+        movedDrill === 1,
+      `labels=${moveSheetInfo.labels.slice(0, 6).join('/')}…(n=${moveSheetInfo.labels.length}) cur=${moveSheetInfo.current}/${moveSheetInfo.currentDisabled}/${moveSheetInfo.currentNote} toast=${JSON.stringify(moveToast)} nodes=${moveNodes} badge=${movedBadge} drill=${movedDrill}`,
+    );
+    await page.locator('.toast-act').click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已撤销'), undefined, { timeout: 8000 });
+    const undoMoveNodes = await waitNodes((n) => n.has('撤销移动源.md') && n.has('撤销目标笔记/index.md') && !n.has('撤销目标笔记/撤销移动源.md'), 8000);
+    const undoMoveRow = await page
+      .locator('.m-folders .m-note-row')
+      .filter({ hasText: '撤销移动源' })
+      .first()
+      .waitFor({ timeout: 8000 })
+      .then(() => true)
+      .catch(() => false);
+    check('移入笔记可撤销：点 toast「撤销」后源笔记回到根级、目标目录下不再有它', undoMoveNodes && undoMoveRow, `nodes=${undoMoveNodes} row=${undoMoveRow}`);
+    await page.waitForTimeout(1900);
+
+    // (2) 批量删除 + 撤销 toast
+    await page.goto(BASE + '/m', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-list .m-note-row', { timeout: 15000 });
+    await page.waitForTimeout(600);
+    await page.locator('.m-list .m-bar .m-action').click();
+    await page.waitForSelector('.m-list .m-batch');
+    await page.waitForTimeout(220);
+    await page.locator('.m-list .m-note-row').filter({ hasText: '撤销删除源' }).first().click();
+    await page.waitForTimeout(250);
+    await page.locator('.m-list .m-batch button').filter({ hasText: '删除' }).click();
+    await page.waitForSelector('.m-sheet');
+    await page.waitForTimeout(340);
+    await page.locator('.m-sheet .m-sheet-item').filter({ hasText: '移入回收站' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已移入回收站'), undefined, { timeout: 8000 });
+    const delGone = await page
+      .waitForFunction(() => ![...document.querySelectorAll('.m-list .m-note-row .m-row-title')].some((el) => el.textContent.includes('撤销删除源')), undefined, { timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+    const delToast = await page.evaluate(() => ({
+      msg: document.querySelector('.toast-msg')?.textContent || '',
+      act: document.querySelector('.toast-act')?.textContent?.trim() || '',
+    }));
+    await page.locator('.toast-act').click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已撤销'), undefined, { timeout: 8000 });
+    const delBack = await page
+      .locator('.m-list .m-note-row')
+      .filter({ hasText: '撤销删除源' })
+      .first()
+      .waitFor({ timeout: 8000 })
+      .then(() => true)
+      .catch(() => false);
+    check(
+      '批量删除可撤销：行立刻消失 + toast 带「撤销」；点撤销后条目与列表行回来',
+      delGone && delToast.msg.includes('已移入回收站') && delToast.act === '撤销' && delBack,
+      `gone=${delGone} toast=${JSON.stringify(delToast)} back=${delBack}`,
+    );
+    await page.waitForTimeout(1900);
+
+    // (3) 搜索增强：纯文本分片高亮 + 筛选 chip + 最近搜索
+    await page.goto(BASE + '/m/search', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-search-page input', { timeout: 12000 });
+    await page.waitForTimeout(350);
+    await page.locator('.m-search input').fill('火星');
+    await page.waitForFunction(() => document.querySelectorAll('.m-search-page .m-note-row').length === 4, undefined, { timeout: 10000 });
+    await page.waitForTimeout(280);
+    const searchInfo = await page.evaluate(() => ({
+      titles: [...document.querySelectorAll('.m-search-page .m-note-row .m-row-title')].map((x) => x.textContent.trim()),
+      hits: [...document.querySelectorAll('.m-search-page .m-note-row .m-hi')].map((x) => x.textContent),
+      subHits: document.querySelectorAll('.m-search-page .m-note-row .m-row-sub .m-hi').length,
+      foreign: [...document.querySelectorAll('.m-search-page .m-note-row .m-row-title *, .m-search-page .m-note-row .m-row-sub *')].filter((x) => x.tagName !== 'SPAN').length,
+      chips: [...document.querySelectorAll('.m-filter-chip')].map((x) => x.textContent.trim()),
+    }));
+    const chipPick = async (label) => {
+      await page.locator('.m-filter-chip').filter({ hasText: label }).click();
+      await page.waitForTimeout(260);
+      return (await page.locator('.m-search-page .m-note-row .m-row-title').allInnerTexts()).map((x) => x.trim());
+    };
+    const byTitle = await chipPick('标题');
+    const byBody = await chipPick('正文');
+    const byTag = await chipPick('标签');
+    check(
+      '搜索增强：标题/正文摘要纯文本分片高亮（.m-hi，不拼 HTML）+ 全部/标题/正文/标签筛选',
+      searchInfo.titles.length === 4 &&
+        ['火星预算计划', '火星纪要', '月度复盘', '随手记'].every((t) => searchInfo.titles.includes(t)) &&
+        searchInfo.hits.length >= 3 &&
+        searchInfo.hits.every((h) => h === '火星') &&
+        searchInfo.subHits >= 1 &&
+        searchInfo.foreign === 0 &&
+        searchInfo.chips.join('|') === '全部|标题|正文|标签' &&
+        byTitle.sort().join('|') === '火星纪要|火星预算计划' &&
+        byBody.join('|') === '月度复盘' &&
+        byTag.join('|') === '随手记',
+      `titles=${searchInfo.titles.join('/')} hits=${searchInfo.hits.length} sub=${searchInfo.subHits} foreign=${searchInfo.foreign} title=${byTitle.join('/')} body=${byBody.join('/')} tag=${byTag.join('/')}`,
+    );
+    await page.locator('.m-search .clear').click();
+    await page.waitForTimeout(380);
+    const recentShown = await page.evaluate(() => ({
+      chips: [...document.querySelectorAll('.m-recent-hit')].map((x) => x.textContent.trim()),
+      ls: localStorage.getItem('donote.mobile.search.recent') || '',
+    }));
+    await page.locator('.m-recent-head button').click();
+    await page.waitForTimeout(260);
+    const recentCleared = await page.evaluate(() => ({
+      chips: document.querySelectorAll('.m-recent-chip').length,
+      ls: localStorage.getItem('donote.mobile.search.recent') || '',
+      empty: (document.querySelector('.m-search-page .m-empty')?.textContent || '').includes('搜点什么'),
+    }));
+    check(
+      '最近搜索：搜索后显示 chip 并写入 localStorage（最多 8 条），可一键清空',
+      recentShown.chips.includes('火星') && recentShown.ls.includes('火星') && recentCleared.chips === 0 && recentCleared.ls === '[]' && recentCleared.empty,
+      `shown=${JSON.stringify(recentShown)} cleared=${JSON.stringify(recentCleared)}`,
+    );
+
+    // (4) 回收站多选批量恢复（底栏 4 键）
+    await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      for (const title of ['回收甲', '回收乙']) {
+        const n = all.find((x) => x.title === title);
+        if (n) await notesApi.remove(n.id);
+      }
+      await new Promise((r) => setTimeout(r, 800));
+    });
+    await page.goto(BASE + '/m/trash', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-trash-row', { timeout: 15000 });
+    await page.waitForTimeout(600);
+    await page.locator('.m-trash .m-bar .m-action').filter({ hasText: '选择' }).click();
+    await page.waitForSelector('.m-trash-batch');
+    await page.waitForTimeout(220);
+    const trashBatchBtns = await page.locator('.m-trash-batch button').allInnerTexts();
+    const trashAllLabel = await page.locator('.m-trash .m-title-center').innerText();
+    await page.locator('.m-trash-row').filter({ hasText: '回收甲' }).click();
+    await page.locator('.m-trash-row').filter({ hasText: '回收乙' }).click();
+    await page.waitForTimeout(250);
+    await page.locator('.m-trash-batch button').filter({ hasText: '恢复' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已恢复 2 项'), undefined, { timeout: 8000 });
+    await page.waitForTimeout(350);
+    const trashAfterBatch = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return {
+        restored: ['回收甲', '回收乙'].filter((t) => all.some((n) => n.title === t)),
+        trashTitles: [...document.querySelectorAll('.m-trash-row .m-row-title')].map((x) => x.textContent),
+        batch: document.querySelectorAll('.m-trash-batch').length,
+      };
+    });
+    check(
+      '回收站多选批量：底栏全选/恢复/彻底删除/清空四键，勾选 2 项批量恢复后行消失并回到笔记库',
+      trashBatchBtns.length === 4 &&
+        trashBatchBtns[0].includes('全选') &&
+        trashBatchBtns[1].includes('恢复') &&
+        trashBatchBtns[2].includes('彻底删除') &&
+        trashBatchBtns[3].includes('清空') &&
+        trashAllLabel === '已选 0 项' &&
+        trashAfterBatch.restored.length === 2 &&
+        !trashAfterBatch.trashTitles.includes('回收甲') &&
+        !trashAfterBatch.trashTitles.includes('回收乙') &&
+        trashAfterBatch.batch === 0,
+      `btns=${trashBatchBtns.join('/')} title=${trashAllLabel} after=${JSON.stringify(trashAfterBatch)}`,
+    );
+
+    // 6g) 0.4.29 移动端：阅读偏好 / 搜索语法 / 图片灯箱 / 冲突提示 / Tab 回顶 / MMe 同步与备份入口
+    const IMG_PNG = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAYAAABOzvzpAAAAaUlEQVR4nO3QMREAIAzAwDrEEN6LjB/I8Hsuc+7uz0YHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gNUAHaA3QAVoDdIDWAB2gPRZv25bJGXB9AAAAAElFTkSuQmCC';
+    await page.evaluate(async (png) => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.create({ title: '图灯箱测试', content: `前文段落。\n\n![示例图](${png})\n\n后文段落。` });
+      await notesApi.create({ title: '冲突E2E', content: '共同行一\n本地行二\n共同行三' });
+    }, IMG_PNG);
+    await waitNodes((n) => n.has('图灯箱测试.md') && n.has('冲突E2E.md'), 6000);
+    await page.waitForTimeout(400);
+
+    // (1) MMe：同步状态卡 / 备份恢复入口 / 阅读偏好持久化
+    await page.goto(BASE + '/m/me', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-me .card', { timeout: 15000 });
+    await page.waitForTimeout(650);
+    const me429 = await page.evaluate(() => ({
+      hasReader: [...document.querySelectorAll('.m-me .sec')].some((x) => x.textContent.trim() === '阅读'),
+      syncRow: [...document.querySelectorAll('.m-me .row')].some((r) => (r.querySelector('.k')?.textContent || '').includes('同步状态')),
+      lastRow: [...document.querySelectorAll('.m-me .row')].some((r) => (r.querySelector('.k')?.textContent || '').includes('最近同步')),
+      retry: [...document.querySelectorAll('.m-me button')].some((b) => b.textContent.trim() === '立即重试'),
+      exportBtn: [...document.querySelectorAll('.m-me button')].some((b) => b.textContent.trim() === '导出整库备份'),
+      restoreBtn: [...document.querySelectorAll('.m-me button')].some((b) => b.textContent.trim() === '恢复备份'),
+      readerSegs: ['阅读字号', '阅读行距', '正文字体'].every((l) => !!document.querySelector(`.seg[aria-label="${l}"]`)),
+      pendingRow: (() => {
+        const r = [...document.querySelectorAll('.m-me .row')].find((x) => (x.querySelector('.k')?.textContent || '').trim() === '待补发');
+        return r ? (r.querySelector('.v')?.textContent || '').trim() : '';
+      })(),
+      resetBtn: [...document.querySelectorAll('.m-me button')].some((b) => b.textContent.trim() === '恢复默认'),
+    }));
+    check(
+      'MMe 0.4.29：阅读设置组（字号/行距/字体/恢复默认）+ 同步状态卡（同步状态/待补发 N 条/最近同步/立即重试）+ 备份恢复入口（导出整库备份/恢复备份）',
+      me429.hasReader && me429.readerSegs && me429.syncRow && me429.lastRow && me429.retry && me429.exportBtn && me429.restoreBtn &&
+        /^\d+ 条/.test(me429.pendingRow) && me429.resetBtn,
+      JSON.stringify(me429),
+    );
+    await page.evaluate(() => {
+      const el = document.querySelector('.m-me .m-body');
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    await page.waitForTimeout(400);
+    const meBottom = await page.evaluate(() => {
+      const body = document.querySelector('.m-me .m-body');
+      const tabs = document.querySelector('.m-tabs')?.getBoundingClientRect();
+      const pickBtn = (label) => [...document.querySelectorAll('.m-me button')].find((b) => b.textContent.trim() === label);
+      const ex = pickBtn('导出整库备份')?.getBoundingClientRect();
+      const re = pickBtn('恢复备份')?.getBoundingClientRect();
+      const foot = document.querySelector('.m-me .foot button')?.getBoundingClientRect();
+      const all = [ex, re, foot].filter(Boolean);
+      const hitAt = (r) => (r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button')?.textContent?.trim() || '' : '');
+      return {
+        pad: body ? getComputedStyle(body).paddingBottom : '',
+        tabsTop: Math.round(tabs?.top || 0),
+        maxBottom: Math.round(Math.max(...all.map((r) => r.bottom), 0)),
+        exHit: hitAt(ex),
+        reHit: hitAt(re),
+        footHit: hitAt(foot),
+      };
+    });
+    check(
+      'MMe 底部留白：滚到底后 导出整库备份/恢复备份/断开连接 完整位于底部 Tab 栏之上且中心命中按钮（不被底栏遮挡）',
+      parseFloat(meBottom.pad) >= 88 &&
+        meBottom.maxBottom <= meBottom.tabsTop - 4 &&
+        meBottom.exHit === '导出整库备份' &&
+        meBottom.reHit === '恢复备份' &&
+        meBottom.footHit.length > 0,
+      JSON.stringify(meBottom),
+    );
+    await page.locator('.seg[aria-label="阅读字号"] button').filter({ hasText: '大' }).click();
+    await page.locator('.seg[aria-label="阅读行距"] button').filter({ hasText: '宽松' }).click();
+    await page.locator('.seg[aria-label="正文字体"] button').filter({ hasText: '衬线' }).click();
+    await page.waitForTimeout(320);
+    const prefLs = await page.evaluate(() => localStorage.getItem('donote.reader.prefs'));
+    const prefNoteId = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return (all.find((n) => n.title === '顶层笔记') || all.find((n) => n.title === '验收笔记') || all[0])?.id || '';
+    });
+    await page.goto(BASE + '/m/note/' + prefNoteId, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 15000 });
+    await page.waitForTimeout(450);
+    const prefFont = await page.evaluate(() => {
+      const el = document.querySelector('.m-reader .md');
+      const cs = el ? getComputedStyle(el) : null;
+      return { fs: cs?.fontSize || '', ff: cs?.fontFamily || '', lh: cs?.lineHeight || '' };
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 15000 });
+    await page.waitForTimeout(350);
+    const prefFontReload = await page.evaluate(() => {
+      const el = document.querySelector('.m-reader .md');
+      return el ? getComputedStyle(el).fontSize : '';
+    });
+    check(
+      '阅读偏好：MMe 选 大 / 宽松 / 衬线 立即写入 donote.reader.prefs 并在阅读页生效（正文 >19px、衬线字体），重开后保持',
+      prefLs === JSON.stringify({ fontSize: 'l', lineHeight: 'loose', fontFamily: 'serif' }) &&
+        parseFloat(prefFont.fs) > 19 &&
+        /Georgia|Songti|serif/i.test(prefFont.ff) &&
+        prefFontReload === prefFont.fs,
+      `ls=${prefLs} font=${JSON.stringify(prefFont)} reload=${prefFontReload}`,
+    );
+    await page.goto(BASE + '/m/me', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-me .card', { timeout: 15000 });
+    await page.waitForTimeout(500);
+    await page.locator('.m-me .reader-reset').click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已恢复默认阅读设置'), undefined, { timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(260);
+    const resetPrefs = await page.evaluate(() => ({
+      ls: localStorage.getItem('donote.reader.prefs') || '',
+      segs: ['阅读字号', '阅读行距', '正文字体'].map((label) => document.querySelector(`.seg[aria-label="${label}"] button.on`)?.textContent?.trim() || ''),
+    }));
+    check(
+      '阅读偏好「恢复默认」：一键回到 标准/标准/系统 并写回 donote.reader.prefs（不再残留大/宽松/衬线）',
+      resetPrefs.ls === JSON.stringify({ fontSize: 'm', lineHeight: 'normal', fontFamily: 'sans' }) && resetPrefs.segs.join('|') === '标准|标准|系统',
+      JSON.stringify(resetPrefs),
+    );
+
+    // (2) 搜索语法 tag: / in:
+    await page.goto(BASE + '/m/search', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-search-page input', { timeout: 12000 });
+    await page.waitForTimeout(500);
+    const srchTitles = async () => (await page.locator('.m-search-page .m-note-row .m-row-title').allInnerTexts()).map((x) => x.trim());
+    const srchWait = async (expected, timeout = 9000) => {
+      const want = [...expected].sort().join('|');
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeout) {
+        const got = (await srchTitles()).sort().join('|');
+        if (got === want) {
+          await page.waitForTimeout(240);
+          if ((await srchTitles()).sort().join('|') === want) return true;
+        }
+        await page.waitForTimeout(120);
+      }
+      return false;
+    };
+    await page.locator('.m-search-page input').fill('tag:火星');
+    const tagOk = await srchWait(['随手记']);
+    const tagPill = await page.locator('.m-scope-pill.is-tag').innerText().catch(() => '');
+    await page.locator('.m-search-page input').fill('in:E2E父');
+    const inE2E = await srchWait(['E2E父笔记', 'E2E子笔记']);
+    await page.locator('.m-search-page input').fill('in:火星纪要');
+    const inTitleOk = await srchWait(['火星纪要']);
+    check(
+      '搜索语法 tag: / in:：tag:火星 只命中随手记（范围药丸「标签：火星」）；in:E2E父 命中父笔记与其下子笔记；in:火星纪要 按标题命中',
+      tagOk && tagPill === '标签：火星' && inE2E && inTitleOk,
+      `tag=${tagOk}/${tagPill} inE2E=${inE2E} inTitle=${inTitleOk}`,
+    );
+
+    // (3) 图片灯箱（含懒加载）
+    const imgNoteId = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return all.find((n) => n.title === '图灯箱测试')?.id || '';
+    });
+    await page.goto(BASE + '/m/note/' + imgNoteId, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 15000 });
+    await page.waitForTimeout(550);
+    const lbPrep = await page.evaluate(() => {
+      const imgs = [...document.querySelectorAll('.m-reader .md img')];
+      return { n: imgs.length, lazy: imgs.every((i) => i.loading === 'lazy' && i.decoding === 'async') };
+    });
+    await page.locator('.m-reader .md img').first().click();
+    await page.waitForSelector('.m-lightbox', { timeout: 5000 });
+    await page.waitForTimeout(360);
+    const lbOpen = await page.evaluate(() => ({
+      count: document.querySelector('.m-lb-count')?.textContent?.trim() || '',
+      zoom: document.querySelector('.m-lb-zoom')?.textContent?.trim() || '',
+    }));
+    // 触屏双击：两次轻点间隔 80ms（CDP touch → pointerdown/up×2，且浏览器还会补发原生 dblclick）只切一次
+    const lbCdp = await ctx.newCDPSession(page);
+    const lbStage = await page.locator('.m-lb-stage').boundingBox();
+    const lbTap = async () => {
+      const x = lbStage.x + lbStage.width / 2;
+      const y = lbStage.y + lbStage.height / 2;
+      await lbCdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+      await lbCdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    await lbTap();
+    await page.waitForTimeout(80);
+    await lbTap();
+    await page.waitForTimeout(380);
+    const lbTouch1 = await page.evaluate(() => ({
+      zoomed: !!document.querySelector('.m-lb-stage.is-zoomed'),
+      label: document.querySelector('.m-lb-zoom')?.textContent?.trim() || '',
+    }));
+    await lbTap();
+    await page.waitForTimeout(80);
+    await lbTap();
+    await page.waitForTimeout(380);
+    const lbTouch2 = await page.evaluate(() => ({
+      zoomed: !!document.querySelector('.m-lb-stage.is-zoomed'),
+      label: document.querySelector('.m-lb-zoom')?.textContent?.trim() || '',
+    }));
+    check(
+      '灯箱触屏双击只切一次：双击 1×→2×（放大→还原），放大后再双击 2×→1×（还原→放大），不被原生 dblclick 抵消',
+      lbTouch1.zoomed && lbTouch1.label === '还原' && !lbTouch2.zoomed && lbTouch2.label === '放大',
+      JSON.stringify({ lbTouch1, lbTouch2 }),
+    );
+    await page.locator('.m-lb-zoom').click();
+    await page.waitForTimeout(320);
+    const lbZoomed = await page.evaluate(() => ({
+      zoomed: !!document.querySelector('.m-lb-stage.is-zoomed'),
+      label: document.querySelector('.m-lb-zoom')?.textContent?.trim() || '',
+    }));
+    await page.evaluate(() => window.__donoteBack());
+    await page.waitForTimeout(380);
+    const lbClosed = (await page.locator('.m-lightbox').count()) === 0 && /\/m\/note\//.test(new URL(page.url()).pathname);
+    check(
+      '图片灯箱：正文图片懒加载（lazy/async），点图打开灯箱（1 / 1），点「放大」切 2×（按钮变「还原」），返回键收起并留在阅读页',
+      lbPrep.n === 1 && lbPrep.lazy && lbOpen.count === '1 / 1' && lbOpen.zoom === '放大' && lbZoomed.zoomed && lbZoomed.label === '还原' && lbClosed,
+      JSON.stringify({ lbPrep, lbOpen, lbZoomed, lbClosed }),
+    );
+
+    // (4) 冲突：真冲突快照 → 列表徽标 → 提示条 → 对比抽屉 → 忽略
+    await page.waitForTimeout(400);
+    const conflictId = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return all.find((n) => n.title === '冲突E2E')?.id || '';
+    });
+    const cNode = H.mock.NODES.get('冲突E2E.md');
+    if (!cNode) throw new Error('mock 中找不到 冲突E2E.md');
+    cNode.body = Buffer.from(cNode.body.toString('utf8').replace('本地行二', '对方行二E2E'), 'utf8');
+    cNode.etag = 'mock-remote-e2e-conflict';
+    cNode.mtime = Date.now() + 8000;
+    const conflictSnaps = await page.evaluate(async (id) => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.update(id, { content: '共同行一\n我的行二E2E\n共同行三' });
+      const t0 = Date.now();
+      let list = [];
+      while (Date.now() - t0 < 9000) {
+        list = await notesApi.conflicts(id);
+        if (list.length) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return list.length;
+    }, conflictId);
+    await page.goto(BASE + '/m', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-list .m-note-row', { timeout: 15000 });
+    await page.waitForTimeout(700);
+    const conflictBadge = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.m-list .m-note-row')].find((r) => (r.querySelector('.m-row-title')?.textContent || '').includes('冲突E2E'));
+      return { badge: !!row?.querySelector('.m-row-conflict'), text: row?.querySelector('.m-row-conflict')?.textContent?.trim() || '' };
+    });
+    await page.locator('.m-list .m-note-row').filter({ hasText: '冲突E2E' }).first().click();
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 10000 });
+    await page.waitForSelector('.m-reader .m-conflict-bar', { timeout: 8000 });
+    const barText = await page.locator('.m-reader .m-conflict-bar').innerText();
+    await page.locator('.m-reader .m-conflict-view').click();
+    await page.waitForSelector('.m-conflict-sheet', { timeout: 6000 });
+    await page.waitForTimeout(450);
+    const cmp = await page.evaluate(() => ({
+      panes: document.querySelectorAll('.m-conflict-sheet .m-conflict-pane').length,
+      actions: [...document.querySelectorAll('.m-conflict-actions button')].map((b) => b.textContent.trim()).join('|'),
+      added: document.querySelectorAll('.m-conflict-pane.is-remote .m-c-line.is-added').length,
+      removed: document.querySelectorAll('.m-conflict-pane.is-current .m-c-line.is-removed').length,
+    }));
+    await page.locator('.m-conflict-actions button').filter({ hasText: '忽略' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已忽略'), undefined, { timeout: 8000 });
+    await page.waitForTimeout(420);
+    const conflictBarGone = (await page.locator('.m-reader .m-conflict-bar').count()) === 0;
+    await page.goto(BASE + '/m', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-list .m-note-row', { timeout: 15000 });
+    await page.waitForTimeout(650);
+    const conflictBadgeGone = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.m-list .m-note-row')].find((r) => (r.querySelector('.m-row-title')?.textContent || '').includes('冲突E2E'));
+      return !row?.querySelector('.m-row-conflict');
+    });
+    check(
+      '冲突无感提示：真冲突生成快照，列表行显「另一版本」徽标；阅读页细提示条含「查看/忽略」，点查看开两栏对比（红绿 diff + 三动作）；忽略后提示条与徽标消失',
+      conflictSnaps >= 1 &&
+        conflictBadge.badge &&
+        conflictBadge.text.includes('另一版本') &&
+        barText.includes('发现另一端的修改') &&
+        barText.includes('查看') &&
+        cmp.panes === 2 &&
+        cmp.actions === '忽略|保留我的|采用对方的' &&
+        cmp.added >= 1 &&
+        cmp.removed >= 1 &&
+        conflictBarGone &&
+        conflictBadgeGone,
+      JSON.stringify({ conflictSnaps, conflictBadge, cmp, conflictBarGone, conflictBadgeGone }),
+    );
+    await page.waitForTimeout(1900);
+
+    // (4b) 冲突采用对方且对方标题不同 → 改名换 id，路由要跟到新 id
+    await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.create({ title: '改名冲突E2E', content: '共同行一\n本地行二\n共同行三' });
+    });
+    await waitNodes((n) => n.has('改名冲突E2E.md'), 6000);
+    await page.waitForTimeout(350);
+    const renameConflictId = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return all.find((n) => n.title === '改名冲突E2E')?.id || '';
+    });
+    const renameNode = H.mock.NODES.get('改名冲突E2E.md');
+    if (!renameNode) throw new Error('mock 中找不到 改名冲突E2E.md');
+    const renameRaw = renameNode.body
+      .toString('utf8')
+      .replace(/^title:.*$/m, 'title: 改名冲突E2E新')
+      .replace('本地行二', '对方改名行二');
+    renameNode.body = Buffer.from(renameRaw, 'utf8');
+    renameNode.etag = 'mock-remote-rename-e2e';
+    renameNode.mtime = Date.now() + 8000;
+    const renameSnaps = await page.evaluate(async (id) => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.update(id, { content: '共同行一\n我的行二\n共同行三' });
+      const t0 = Date.now();
+      let list = [];
+      while (Date.now() - t0 < 9000) {
+        list = await notesApi.conflicts(id);
+        if (list.length) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return list.length;
+    }, renameConflictId);
+    await page.goto(BASE + '/m/note/' + renameConflictId, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 15000 });
+    await page.waitForSelector('.m-reader .m-conflict-bar', { timeout: 8000 });
+    await page.locator('.m-reader .m-conflict-view').click();
+    await page.waitForSelector('.m-conflict-sheet', { timeout: 6000 });
+    await page.waitForTimeout(420);
+    await page.locator('.m-conflict-actions button').filter({ hasText: '采用对方的' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已采用另一端的版本'), undefined, { timeout: 10000 });
+    await page.waitForTimeout(750);
+    const renamed = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      const n = all.find((x) => x.title === '改名冲突E2E新');
+      return {
+        path: location.pathname,
+        title: document.querySelector('.m-reader .sheet h1.title')?.textContent?.trim() || '',
+        body: document.querySelector('.m-reader .md')?.textContent || '',
+        bar: document.querySelectorAll('.m-reader .m-conflict-bar').length,
+        newId: n?.id || '',
+        oldStill: all.some((x) => x.title === '改名冲突E2E'),
+      };
+    });
+    check(
+      '冲突采用对方（对方标题不同→改名换 id）：用 resolveConflict 返回的新 id 替换路由，标题/正文为新版、提示条消失、旧文件不再存在',
+      renameSnaps >= 1 &&
+        !!renamed.newId &&
+        renamed.newId !== renameConflictId &&
+        renamed.path === '/m/note/' + renamed.newId &&
+        renamed.title === '改名冲突E2E新' &&
+        renamed.body.includes('对方改名行二') &&
+        renamed.bar === 0 &&
+        !renamed.oldStill,
+      JSON.stringify({ renameConflictId, renamed }),
+    );
+    await page.waitForTimeout(1900);
+
+    // (5) 再点当前 Tab：回到顶部 + 刷新
+    await page.goto(BASE + '/m', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-list .m-note-row', { timeout: 15000 });
+    await page.waitForTimeout(650);
+    await page.evaluate(() => {
+      const el = document.querySelector('.m-list .m-body');
+      if (el) el.scrollTop = 420;
+    });
+    await page.waitForTimeout(320);
+    const topBefore = await page.evaluate(() => document.querySelector('.m-list .m-body')?.scrollTop ?? 0);
+    await page.locator('.m-tab').filter({ hasText: '笔记' }).click();
+    await page.waitForFunction(() => document.querySelector('.toast-msg')?.textContent?.includes('已更新'), undefined, { timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(700);
+    const retop = await page.evaluate(() => ({
+      top: document.querySelector('.m-list .m-body')?.scrollTop ?? -1,
+      toast: document.querySelector('.toast-msg')?.textContent || '',
+      path: location.pathname,
+    }));
+    check(
+      '再点当前 Tab（笔记）：列表滚动容器回到顶部并刷新，toast「已更新」，仍停在 /m',
+      topBefore > 300 && retop.top < 30 && retop.toast.includes('已更新') && retop.path === '/m',
+      `before=${topBefore} after=${JSON.stringify(retop)}`,
+    );
+    await page.waitForTimeout(900);
+
+    // 6h) 0.4.29 补充：保存前正文三路合并 + 自动合并后阅读页按内容刷新
+    const mergeUnit = await page.evaluate(async () => {
+      const { mergeNoteContent } = await import('/src/mobile/merge-content.ts');
+      const ok = mergeNoteContent('甲段\n\n乙段\n\n丙段', '甲段本地\n\n乙段\n\n丙段', '甲段\n\n乙段\n\n丙段远端\n');
+      const bad = mergeNoteContent('甲段\n\n乙段\n\n丙段', '甲段A\n\n乙段\n\n丙段', '甲段B\n\n乙段\n\n丙段');
+      return { ok: ok.clean ? ok.text : null, bad: bad.clean };
+    });
+    check(
+      '保存前正文三路合并（mergeNoteContent）：跨空行段落各自修改可静默合并（自动容忍尾随换行差异），同段不同改法判冲突',
+      mergeUnit.ok === '甲段本地\n\n乙段\n\n丙段远端' && mergeUnit.bad === false,
+      JSON.stringify(mergeUnit),
+    );
+    await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.create({ title: '自动合并E2E', content: '段落一\n\n段落二\n\n段落三' });
+    });
+    await waitNodes((n) => n.has('自动合并E2E.md'), 6000);
+    await page.waitForTimeout(350);
+    const mergeNoteId = await page.evaluate(async () => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      const all = (await notesApi.list({ limit: 100000 })).items;
+      return all.find((n) => n.title === '自动合并E2E')?.id || '';
+    });
+    await page.goto(BASE + '/m/note/' + mergeNoteId, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.m-reader .sheet h1.title', { timeout: 15000 });
+    await page.waitForTimeout(650);
+    const mergeNode = H.mock.NODES.get('自动合并E2E.md');
+    if (!mergeNode) throw new Error('mock 中找不到 自动合并E2E.md');
+    mergeNode.body = Buffer.from(mergeNode.body.toString('utf8').replace('段落三', '段落三远端'), 'utf8');
+    mergeNode.etag = 'mock-remote-merge-e2e';
+    mergeNode.mtime = Date.now() + 8000;
+    await page.evaluate(async (id) => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      await notesApi.update(id, { content: '段落一本地\n\n段落二\n\n段落三' });
+    }, mergeNoteId);
+    const mergeServerOk = await waitNodes((n) => {
+      const raw = n.get('自动合并E2E.md')?.body?.toString('utf8') || '';
+      return raw.includes('段落一本地') && raw.includes('段落三远端');
+    }, 8000);
+    const mergeShown = await page
+      .waitForFunction(
+        () => {
+          const txt = document.querySelector('.m-reader .md')?.textContent || '';
+          return txt.includes('段落一本地') && txt.includes('段落三远端');
+        },
+        undefined,
+        { timeout: 8000 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    const mergeConflicts = await page.evaluate(async (id) => {
+      const { notesApi } = await import('/src/storage/notes.ts');
+      return (await notesApi.conflicts(id)).length;
+    }, mergeNoteId);
+    check(
+      '自动合并后阅读页自动刷新：本地改「段落一」+ 另一端改「段落三」→ 数据层静默合并（无快照），MNote 随 dataVersion 按内容刷新为合并版，不闪骨架',
+      mergeServerOk && mergeShown && mergeConflicts === 0,
+      `server=${mergeServerOk} shown=${mergeShown} conflicts=${mergeConflicts}`,
+    );
+    await page.waitForTimeout(2100);
 
     // 7) 弱网下操作无延迟（2s 延迟时 create/rename/delete 仍即时返回）
     H.mock.setDelay(1500);

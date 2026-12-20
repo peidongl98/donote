@@ -16,6 +16,7 @@ import { useLayoutStore } from '@/stores/layout';
 import { useSyncStore } from '@/stores/sync';
 import { isTauriRuntime } from '@/storage/transport';
 import ThemeToggle from './ThemeToggle.vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 export interface Crumb {
   label: string;
@@ -109,15 +110,7 @@ function closeWindow(): void {
       aria-label="收起或展开侧边栏"
       @click="layout.toggle()"
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <path
-          d="M4.5 7h15M4.5 12h15M4.5 17h15"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-        />
-      </svg>
+      <UiIcon name="sidebar" :size="18" />
     </button>
 
     <button
@@ -128,29 +121,11 @@ function closeWindow(): void {
       title="全部笔记"
       @click="goHome"
     >
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <path
-          d="M4.5 10.6 12 4.6l7.5 6V19a1.2 1.2 0 0 1-1.2 1.2H5.7A1.2 1.2 0 0 1 4.5 19z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <UiIcon name="home" :size="18" />
     </button>
 
     <button v-if="back" class="icon-btn" type="button" aria-label="返回" @click="goBack(backTo)">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <path
-          d="M14.5 5.5 8 12l6.5 6.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <UiIcon name="chevron" :size="18" class="back-ico" />
     </button>
 
     <nav
@@ -354,13 +329,13 @@ a.crumb:hover {
 }
 
 .sync-dot.is-online {
-  background: #3fb950;
-  box-shadow: 0 0 0 3px rgb(63 185 80 / 16%);
+  background: var(--status-ok);
+  box-shadow: 0 0 0 3px var(--status-ok-soft);
 }
 
 .sync-dot.is-pending {
-  background: #d29922;
-  box-shadow: 0 0 0 3px rgb(210 153 34 / 18%);
+  background: var(--status-warn);
+  box-shadow: 0 0 0 3px var(--status-warn-soft);
 }
 
 .sync-dot.is-offline {
@@ -414,8 +389,8 @@ a.crumb:hover {
 }
 
 .win-btn.is-close:hover {
-  background: #c42b1c;
-  color: #fff;
+  background: var(--win-close);
+  color: var(--on-danger);
 }
 
 /*
@@ -503,5 +478,9 @@ html[data-touch='1'][data-bars='hidden'] .topbar {
 /* 收起来时它已经不在画面里，别再吃上面的点击（拖动选区时会卡住拖不出去） */
 html[data-touch='1'][data-bars='hidden'] .topbar {
   pointer-events: none;
+}
+
+.back-ico {
+  transform: rotate(180deg);
 }
 </style>

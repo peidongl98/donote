@@ -82,7 +82,7 @@ onBeforeUnmount(() => {
   padding: var(--sp-2);
   /* 面板居中于**内容列**而不是视口（桌面端侧栏让出的宽度由 --content-offset 表达） */
   padding-left: calc(var(--sp-2) + var(--content-offset));
-  background: rgba(0, 0, 0, 0.42);
+  background: var(--overlay-bg);
 }
 
 .panel {
@@ -136,7 +136,7 @@ onBeforeUnmount(() => {
 
 .major.is-danger {
   background: var(--danger);
-  color: #fff;
+  color: var(--on-danger);
 }
 
 .foot button:disabled {

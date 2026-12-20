@@ -82,29 +82,31 @@ function submit(): void {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="open"
-      class="m-mask m-input-mask"
-      :style="{ paddingBottom: kb ? `${kb}px` : undefined }"
-      @click.self="emit('close')"
-    >
-      <div class="m-sheet" role="dialog" aria-modal="true">
-        <div class="m-sheet-grip" />
-        <h2>{{ title }}</h2>
-        <form class="m-input-form" @submit.prevent="submit">
-          <input
-            ref="input"
-            v-model="value"
-            class="m-input"
-            type="text"
-            :placeholder="placeholder"
-            :maxlength="maxlength"
-            enterkeyhint="done"
-          />
-          <button type="submit" class="m-input-ok" :disabled="!value.trim()">{{ confirmLabel }}</button>
-        </form>
+    <Transition name="m-sheet-t">
+      <div
+        v-if="open"
+        class="m-mask m-input-mask"
+        :style="{ paddingBottom: kb ? `${kb}px` : undefined }"
+        @click.self="emit('close')"
+      >
+        <div class="m-sheet" role="dialog" aria-modal="true">
+          <div class="m-sheet-grip" />
+          <h2>{{ title }}</h2>
+          <form class="m-input-form" @submit.prevent="submit">
+            <input
+              ref="input"
+              v-model="value"
+              class="m-input"
+              type="text"
+              :placeholder="placeholder"
+              :maxlength="maxlength"
+              enterkeyhint="done"
+            />
+            <button type="submit" class="m-input-ok" :disabled="!value.trim()">{{ confirmLabel }}</button>
+          </form>
+        </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 

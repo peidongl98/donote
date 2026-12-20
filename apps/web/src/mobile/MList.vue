@@ -3,8 +3,7 @@
  * 笔记列表（移动端）。
  *
  * 一屏一列、两行截断；点按打开、长按弹操作菜单、左滑露出删除、顶栏「选择」进多选。
- * 与桌面 HomeView 的区别：没有侧栏、没有右键菜单、没有搜索框 ——
- * 搜索就是底部的那个 Tab，这里不再摆第二个入口。
+ * 首屏/加载用骨架屏，空库给三步引导；下拉刷新、顶栏随滚动缩小；支持移入文件夹 / 笔记与撤销。
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -16,7 +15,7 @@ import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
-import { runOptimistic } from '@/services/optimistic';
+import { importFiles } from '@/services/import-pick';
 import MSheet, { type SheetItem } from './MSheet.vue';
 import MInputSheet from './MInputSheet.vue';
 import MSharePanel from './MSharePanel.vue';
@@ -24,6 +23,18 @@ import MIcon from './MIcon.vue';
 import { haptic } from './haptic';
 import MNoteRow from './MNoteRow.vue';
 import MNoteActions from './MNoteActions.vue';
+import { listConflicts } from '@/services/conflicts';
+import MEmptyArt from './MEmptyArt.vue';
+import { scrollBodyToTop, useTabReselect } from './tab-reselect';
+import { deleteWithUndo, restoreOrigins, messageOf } from './undo';
+import {
+  loadMoveTargets,
+  moveErrorToast,
+  moveItemOfNote,
+  moveItemsWithUndo,
+  type MoveItem,
+} from './move';
+import { usePullRefresh } from './usePullRefresh';
 
 const router = useRouter();
 const ui = useUiStore();
@@ -33,7 +44,10 @@ const notes = ref<NoteSummaryDTO[]>([]);
 /** 总数（列表只取前 50 条，标题上的数字要用接口给的总数，不能用 items.length） */
 const total = ref(0);
 const loading = ref(true);
+const loaded = ref(false);
 const folderNames = ref<Record<string, string>>({});
+const bodyEl = ref<HTMLElement | null>(null);
+const scrolled = ref(false);
 
 /* ------------------------------ 多选 ------------------------------ */
 
@@ -49,14 +63,14 @@ function startSelect(): void {
   menuNote.value = null;
   selecting.value = true;
   picked.value = new Set();
-  haptic(8);
+  haptic(6);
 }
 
 function enterSelect(id: string): void {
   menuNote.value = null;
   selecting.value = true;
   picked.value = new Set([...picked.value, id]);
-  haptic(8);
+  haptic(6);
 }
 
 function toggle(note: NoteSummaryDTO): void {
@@ -65,6 +79,7 @@ function toggle(note: NoteSummaryDTO): void {
   else next.add(note.id);
   picked.value = next;
   if (!next.size) selecting.value = false;
+  haptic(4);
 }
 
 function exitSelect(): void {
@@ -92,10 +107,17 @@ async function load(): Promise<void> {
     if (!listLatest.isLatest(token)) return;
     notes.value = res.items;
     total.value = res.total;
-  } catch {
-    if (listLatest.isLatest(token)) ui.toast('加载失败，检查网络后重试');
+    loaded.value = true;
+  } catch (err) {
+    if (listLatest.isLatest(token)) {
+      if (!loaded.value) ui.toast('加载失败，检查网络后重试');
+      else ui.toast(messageOf(err, '刷新失败，稍后再试'));
+    }
   } finally {
-    if (listLatest.isLatest(token)) loading.value = false;
+    if (listLatest.isLatest(token)) {
+      loading.value = false;
+      if (!loaded.value) loaded.value = true;
+    }
   }
 }
 
@@ -124,13 +146,66 @@ async function hydrate(): Promise<void> {
   }
 }
 
+const refreshAll = async (): Promise<void> => {
+  await Promise.all([load(), loadFolders(), refreshConflictFlags()]);
+  // 外部新增（别的设备 / adb 推入）的文件刚进目录时本机还没有摘要缓存：
+  // 下拉刷新 / 再点 Tab 刷新后补一次摘要并重新对齐列表，避免只显示标题没有摘要
+  await hydrate();
+};
+
+/* 冲突徽标：哪些笔记有另一端的快照（不弹窗；进阅读页才看提示条） */
+const conflictIds = ref<Set<string>>(new Set());
+const conflictLatest = createLatest();
+async function refreshConflictFlags(): Promise<void> {
+  const token = conflictLatest.begin();
+  const list = await listConflicts();
+  if (!conflictLatest.isLatest(token)) return;
+  conflictIds.value = new Set(list.map((c) => c.note_id).filter((x): x is string => !!x));
+}
+
+// 再点当前「笔记」Tab：回到顶部并刷新
+useTabReselect(() => {
+  scrollBodyToTop(bodyEl.value);
+  haptic(4);
+  void refreshAll().then(() => ui.toast('已更新', 1600));
+});
+
+const {
+  phase: pullPhase,
+  distance: pullDistance,
+  text: pullText,
+  visible: pullVisible,
+} = usePullRefresh(bodyEl, refreshAll);
+
+const pullStyle = computed(() => {
+  const offset = -28 + Math.min(28, pullDistance.value * 0.5);
+  return {
+    transform: `translate(-50%, ${offset}px)`,
+    opacity: pullVisible.value ? Math.min(1, Math.max(0.2, pullDistance.value / 32)) : 0,
+  };
+});
+
+function onBodyScroll(): void {
+  const y = bodyEl.value?.scrollTop ?? 0;
+  scrolled.value = y > 24;
+}
+
 async function create(): Promise<void> {
   fabOpen.value = false;
   try {
     const res = await notesApi.create({ title: '', content: '' });
-    await router.push(`/m/edit/${res.note.id}`);
-  } catch {
-    ui.toast('新建失败，稍后再试');
+    await router.push(`/m/edit/${res.note.id}?new=1`);
+  } catch (err) {
+    ui.toast(messageOf(err, '新建失败，稍后再试'));
+  }
+}
+
+async function importHere(): Promise<void> {
+  try {
+    const outcome = await importFiles(null);
+    if (outcome) await refreshAll();
+  } catch (err) {
+    ui.toast(messageOf(err, '导入失败，稍后再试'));
   }
 }
 
@@ -153,8 +228,8 @@ async function submitFolder(name: string): Promise<void> {
     await foldersApi.create({ name: clean });
     await loadFolders();
     ui.toast('已新建文件夹', 1800);
-  } catch {
-    ui.toast('新建文件夹失败');
+  } catch (err) {
+    ui.toast(messageOf(err, '新建文件夹失败'));
   }
 }
 
@@ -175,18 +250,19 @@ function sharePicked(): void {
   sheet.value = 'export';
 }
 
-/** 左滑到底直接删：进回收站，可恢复。界面先移除，网盘的读改写放后台 */
+/** 左滑到底直接删：进回收站，可恢复；toast 带撤销 */
 function quickDelete(note: NoteSummaryDTO): void {
-  runOptimistic({
-    paths: [decodeId(note.id)],
+  const rel = decodeId(note.id);
+  deleteWithUndo({
+    paths: [rel],
     run: () => notesApi.remove(note.id),
-    done: '已移入回收站',
-    fail: '删除失败，条目已恢复',
+    undo: () => restoreOrigins([rel]),
   });
 }
 
 onMounted(() => {
   void loadFolders();
+  void refreshConflictFlags();
   void load().then(hydrate);
 });
 
@@ -195,13 +271,15 @@ watch(
   () => {
     void loadFolders();
     void load();
+    void refreshConflictFlags();
   },
 );
 
 /* ------------------------------ 批量操作 ------------------------------ */
 
 const sheet = ref<'' | 'actions' | 'export' | 'move' | 'remove'>('');
-const moveItems = ref<SheetItem[]>([]);
+const moveTargets = ref<SheetItem[]>([]);
+const pendingMove = ref<MoveItem[]>([]);
 const busy = ref(false);
 
 /**
@@ -266,22 +344,15 @@ function onAction(key: string): void {
 }
 
 async function openMove(): Promise<void> {
+  const selected = pickedIds.value;
+  const moving = notes.value.filter((n) => selected.includes(n.id)).map(moveItemOfNote);
+  if (!moving.length) return;
   try {
-    const res = await foldersApi.list();
-    /*
-     * 只给名字是不够的：四门课下面各有一个「作业」，抽屉里就是四个一样的字，
-     * 点哪个全凭运气。带上父目录名（`CUI6102 / 作业`）就能分辨，也不至于长到折行。
-     */
-    const byId = new Map(res.items.map((f) => [f.id, f]));
-    const rows: SheetItem[] = [{ key: '__root__', label: '根目录' }];
-    for (const f of res.items) {
-      const parent = f.parent_id ? byId.get(f.parent_id) : undefined;
-      rows.push({ key: f.id, label: parent ? `${parent.name} / ${f.name}` : f.name });
-    }
-    moveItems.value = rows;
+    pendingMove.value = moving;
+    moveTargets.value = await loadMoveTargets(moving);
     sheet.value = 'move';
-  } catch {
-    ui.toast('文件夹读取失败');
+  } catch (err) {
+    ui.toast(messageOf(err, '目标读取失败'));
   }
 }
 
@@ -310,31 +381,33 @@ async function doExport(format: BatchExportFormat): Promise<void> {
   }
 }
 
-async function doMove(target: string): Promise<void> {
+async function doMove(targetKey: string): Promise<void> {
   sheet.value = '';
-  const ids = pickedIds.value;
-  const folder_id = target === '__root__' ? null : target;
+  const moving = pendingMove.value;
+  if (!moving.length) return;
   try {
-    for (const id of ids) await notesApi.update(id, { folder_id });
-    ui.toast(`已移动 ${ids.length} 篇`, 2400);
+    await moveItemsWithUndo(moving, targetKey);
     exitSelect();
-    await load();
-  } catch {
-    ui.toast('移动失败，稍后再试');
+    await Promise.all([load(), loadFolders()]);
+    if (!pickedCount.value && selecting.value) exitSelect();
+  } catch (err) {
+    moveErrorToast(ui, err);
   }
 }
 
 function doRemove(): void {
   sheet.value = '';
   const ids = pickedIds.value;
+  if (!ids.length) return;
+  const rels = ids.map(decodeId);
   exitSelect();
-  runOptimistic({
-    paths: ids.map(decodeId),
+  deleteWithUndo({
+    paths: rels,
     run: async () => {
       for (const id of ids) await notesApi.remove(id);
     },
     done: `已移入回收站：${ids.length} 篇`,
-    fail: '删除失败，条目已恢复',
+    undo: () => restoreOrigins(rels),
   });
 }
 
@@ -342,13 +415,13 @@ function onPick(key: string): void {
   if (sheet.value === 'actions') onAction(key);
   else if (sheet.value === 'export') void doExport(key as BatchExportFormat);
   else if (sheet.value === 'move') void doMove(key);
-  else if (sheet.value === 'remove') void doRemove();
+  else if (sheet.value === 'remove') doRemove();
 }
 </script>
 
 <template>
   <div class="m-list">
-    <header class="m-bar">
+    <header class="m-bar" :class="{ 'is-scrolled': scrolled }">
       <template v-if="selecting">
         <button type="button" class="m-action" @click="exitSelect">取消</button>
         <h1 class="m-title-center">已选 {{ pickedCount }} 项</h1>
@@ -356,22 +429,68 @@ function onPick(key: string): void {
       </template>
       <template v-else>
         <h1>笔记</h1>
-        <button v-if="notes.length" type="button" class="m-action" @click="startSelect">选择</button>
+        <button v-if="loaded && notes.length" type="button" class="m-action" @click="startSelect">选择</button>
       </template>
     </header>
 
-    <div class="m-body" :class="{ 'is-batch': selecting }">
-      <p class="count">{{ total ? `${total} 篇` : '还没有笔记' }}</p>
-
-      <div v-if="loading" class="m-empty">正在加载…</div>
-
-      <div v-else-if="!notes.length" class="m-empty">
-        <span class="m-empty-ico" aria-hidden="true"><MIcon name="note" :size="30" /></span>
-        <strong>从第一条笔记开始</strong>
-        点右下角加号新建；长按任意一条打开菜单，左滑可直接删除。
+    <div
+      ref="bodyEl"
+      class="m-body"
+      :class="{ 'is-batch': selecting }"
+      @scroll.passive="onBodyScroll"
+    >
+      <div
+        class="m-pull"
+        :class="{ 'is-visible': pullVisible, 'is-spinning': pullPhase === 'refreshing' }"
+        :style="pullStyle"
+        aria-hidden="true"
+      >
+        <span class="m-pull-ico"><MIcon name="restore" :size="16" /></span>
+        <span>{{ pullText }}</span>
       </div>
 
-      <div v-else class="m-card m-list-card">
+      <!-- 首屏骨架：形状与最终列表一致，不闪空态 -->
+      <div v-if="!loaded" class="m-skel" aria-label="正在加载">
+        <div class="sk-block m-skel-count" />
+        <div class="m-card">
+          <div v-for="n in 5" :key="n" class="m-skel-row">
+            <div class="m-skel-lines">
+              <span class="sk-block m-skel-title" :style="{ width: `${n % 2 ? 48 : 62}%` }" />
+              <span class="sk-block m-skel-sub" />
+              <span class="sk-block m-skel-meta" :style="{ width: `${n % 3 ? 24 : 32}%` }" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p v-else class="count">{{ total ? `${total} 篇` : '还没有笔记' }}</p>
+
+      <!-- 空库：三步首次引导 -->
+      <div v-if="loaded && !notes.length" class="m-empty m-guide">
+        <MEmptyArt kind="notes" />
+        <strong>从第一篇笔记开始</strong>
+        <p class="m-guide-sub">三件事，让笔记落到你的网盘里</p>
+        <div class="m-guide-steps">
+          <button type="button" class="m-guide-step" @click="create">
+            <span class="m-guide-ico"><MIcon name="note" :size="18" /></span>
+            <span class="m-guide-txt"><strong>新建第一篇笔记</strong><small>写下来，自动保存与同步</small></span>
+            <MIcon name="chevron" :size="16" />
+          </button>
+          <button type="button" class="m-guide-step" @click="importHere">
+            <span class="m-guide-ico"><MIcon name="download" :size="18" /></span>
+            <span class="m-guide-txt"><strong>导入文件</strong><small>从本机选 .md 文件或文件夹</small></span>
+            <MIcon name="chevron" :size="16" />
+          </button>
+          <button type="button" class="m-guide-step" @click="router.push('/m/me')">
+            <span class="m-guide-ico"><MIcon name="cloud" :size="18" /></span>
+            <span class="m-guide-txt"><strong>连接网盘</strong><small>查看账号、存储与同步状态</small></span>
+            <MIcon name="chevron" :size="16" />
+          </button>
+        </div>
+        <button type="button" class="m-empty-btn" @click="create">新建笔记</button>
+      </div>
+
+      <TransitionGroup v-else-if="loaded && notes.length" name="m-row-t" tag="div" class="m-card m-list-card">
         <MNoteRow
           v-for="note in notes"
           :key="note.id"
@@ -380,35 +499,39 @@ function onPick(key: string): void {
           :folder-label="note.path_label || folderNames[note.folder_id ?? ''] || ''"
           :selecting="selecting"
           :picked="picked.has(note.id)"
+          :conflict="conflictIds.has(note.id)"
           @open="openNote"
           @toggle="toggle"
           @menu="menuNote = $event"
           @remove="quickDelete"
         />
-      </div>
+      </TransitionGroup>
     </div>
 
     <div v-if="!selecting" class="m-fab-wrap" :class="{ 'is-open': fabOpen }">
-      <button
-        v-if="fabOpen"
-        type="button"
-        class="m-fab-pill"
-        :style="{ animationDelay: '40ms' }"
-        @click="askFolder"
-      >
-        <MIcon name="folderPlus" :size="18" />
-        新建文件夹
-      </button>
-      <button
-        v-if="fabOpen"
-        type="button"
-        class="m-fab-pill"
-        :style="{ animationDelay: '0ms' }"
-        @click="create"
-      >
-        <MIcon name="note" :size="18" />
-        新建笔记
-      </button>
+      <TransitionGroup name="m-pill">
+        <button
+          v-if="fabOpen"
+          key="folder"
+          type="button"
+          class="m-fab-pill"
+          :style="{ transitionDelay: '40ms' }"
+          @click="askFolder"
+        >
+          <MIcon name="folderPlus" :size="18" />
+          新建文件夹
+        </button>
+        <button
+          v-if="fabOpen"
+          key="note"
+          type="button"
+          class="m-fab-pill"
+          @click="create"
+        >
+          <MIcon name="note" :size="18" />
+          新建笔记
+        </button>
+      </TransitionGroup>
       <button
         type="button"
         class="m-fab"
@@ -452,7 +575,7 @@ function onPick(key: string): void {
               : '更多操作'
       "
       :items="
-        sheet === 'export' ? exportItems : sheet === 'move' ? moveItems : sheet === 'remove' ? removeItems : actionItems
+        sheet === 'export' ? exportItems : sheet === 'move' ? moveTargets : sheet === 'remove' ? removeItems : actionItems
       "
       @pick="onPick"
       @close="sheet = ''"
@@ -524,7 +647,7 @@ function onPick(key: string): void {
   justify-content: center;
   gap: 3px;
   height: 52px;
-  border-radius: 12px;
+  border-radius: var(--r-sm, 12px);
   font-size: 12px;
   font-weight: 600;
   color: var(--text-2);

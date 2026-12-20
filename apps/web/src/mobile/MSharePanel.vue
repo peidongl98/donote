@@ -145,24 +145,25 @@ async function run(key: ActionKey): Promise<void> {
   z-index: 45;
   display: flex;
   align-items: flex-end;
-  background: rgb(0 0 0 / 42%);
-  animation: m-fade 180ms ease;
+  background: var(--m-overlay);
+  animation: m-fade var(--m-dur-2, 220ms) var(--m-ease-out, ease);
 }
 .m-share-sheet {
   width: 100%;
   max-height: 82dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 0 calc(var(--safe-bottom, 0px) + 10px);
-  border-radius: 24px 24px 0 0;
+  border-radius: var(--r-xl, 24px) var(--r-xl, 24px) 0 0;
   background: var(--bg, var(--surface));
-  box-shadow: 0 -8px 32px rgb(0 0 0 / 24%);
-  animation: m-share-up var(--m-dur-3, 320ms) var(--m-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  box-shadow: var(--m-sheet-shadow);
+  animation: m-share-up 280ms var(--m-ease-spring, cubic-bezier(0.34, 1.32, 0.64, 1));
 }
 .m-share-grip {
   width: 38px;
   height: 4px;
   margin: 6px auto 12px;
-  border-radius: 2px;
+  border-radius: var(--r-pill, 999px);
   background: color-mix(in srgb, var(--text-2) 40%, transparent);
 }
 .m-share-head {
@@ -188,7 +189,7 @@ async function run(key: ActionKey): Promise<void> {
 }
 .m-share-actions {
   margin: 0 var(--m-pad);
-  border-radius: 18px;
+  border-radius: var(--m-radius, 18px);
   background: var(--m-card, var(--surface));
   overflow: hidden;
 }
@@ -201,13 +202,18 @@ async function run(key: ActionKey): Promise<void> {
   padding: 8px 14px;
   text-align: left;
   color: var(--text);
-  animation: m-share-item-in 220ms var(--m-ease-out, ease) both;
+  border-radius: var(--r-sm, 12px);
+  animation: m-share-item-in 240ms var(--m-ease-spring, ease) both;
+  transition:
+    background-color var(--m-dur-1, 140ms) var(--m-ease-out, ease),
+    transform var(--m-dur-1, 140ms) var(--m-ease-spring, ease);
 }
 .m-share-item + .m-share-item {
   border-top: 1px solid color-mix(in srgb, var(--surface-border) 55%, transparent);
 }
 .m-share-item:active {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+  transform: scale(0.985);
 }
 .m-share-item:disabled {
   opacity: 0.55;
@@ -219,7 +225,7 @@ async function run(key: ActionKey): Promise<void> {
   justify-content: center;
   width: 38px;
   height: 38px;
-  border-radius: 12px;
+  border-radius: var(--r-sm, 12px);
   color: var(--accent);
   background: var(--accent-soft);
 }
@@ -242,11 +248,18 @@ async function run(key: ActionKey): Promise<void> {
   width: calc(100% - var(--m-pad) * 2);
   height: 52px;
   margin: 12px var(--m-pad) 0;
-  border-radius: 16px;
+  border-radius: var(--r-md, 16px);
   font-size: 17px;
   font-weight: 600;
   color: var(--text);
   background: var(--m-card, var(--surface));
+  transition:
+    background-color var(--m-dur-1, 140ms) var(--m-ease-out, ease),
+    transform var(--m-dur-1, 140ms) var(--m-ease-spring, ease);
+}
+.m-share-cancel:active {
+  background: var(--surface);
+  transform: scale(0.98);
 }
 @keyframes m-share-up {
   from {
@@ -267,11 +280,22 @@ async function run(key: ActionKey): Promise<void> {
 .m-share-leave-to {
   opacity: 0;
 }
+.m-share-leave-active .m-share-sheet {
+  transition: transform 200ms var(--m-ease-in, ease-in);
+}
+.m-share-leave-to .m-share-sheet {
+  transform: translateY(100%);
+}
 @media (prefers-reduced-motion: reduce) {
   .m-share-mask,
   .m-share-sheet,
   .m-share-item {
     animation: none;
+  }
+  .m-share-item,
+  .m-share-cancel,
+  .m-share-leave-active .m-share-sheet {
+    transition: none;
   }
 }
 </style>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { lookupTitle } from '@/utils/note-title';
+import { openImageLightbox } from '@/utils/lightbox';
 
 const props = defineProps<{
   source: string;
@@ -22,6 +23,16 @@ const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
 // （它不是块级滚动容器）。容器本身在宽屏下不产生滚动条，样式见下面 html[data-touch] 那条。
 md.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
 md.renderer.rules.table_close = () => '</table></div>';
+
+// 正文图片懒加载 + 异步解码（0.4.29 大库/渲染优化）
+const imageRule = md.renderer.rules.image;
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  tokens[idx].attrSet('loading', 'lazy');
+  tokens[idx].attrSet('decoding', 'async');
+  return imageRule
+    ? imageRule(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options);
+};
 
 /** 当前这次渲染用的存在性判断（由 html computed 在 render 前换掉） */
 let existsNow: (name: string) => boolean = () => false;
@@ -70,13 +81,29 @@ md.core.ruler.push('wikilink_block', (state) => {
   }
 });
 
+const mdRef = ref<HTMLElement | null>(null);
+
 function onClick(event: MouseEvent): void {
-  const el = (event.target as HTMLElement | null)?.closest?.('a.md-wikilink') as HTMLElement | null;
-  if (!el) return;
-  event.preventDefault();
-  const name = el.dataset.wikilink ?? '';
-  if (!name) return;
-  emit('open-wikilink', name, !el.classList.contains('is-missing'));
+  const target = event.target as HTMLElement | null;
+  const el = target?.closest?.('a.md-wikilink') as HTMLElement | null;
+  if (el) {
+    event.preventDefault();
+    const name = el.dataset.wikilink ?? '';
+    if (!name) return;
+    emit('open-wikilink', name, !el.classList.contains('is-missing'));
+    return;
+  }
+  // 图片灯箱：点在图片上且不在链接里（链接不触发）
+  const img = target?.closest?.('img') as HTMLImageElement | null;
+  if (!img || !mdRef.value?.contains(img)) return;
+  if (target?.closest?.('a')) return;
+  const imgs = Array.from(mdRef.value.querySelectorAll('img'));
+  const urls = imgs.map((item) => item.currentSrc || item.src);
+  const index = imgs.indexOf(img);
+  if (urls.length) {
+    event.preventDefault();
+    openImageLightbox(urls, Math.max(0, index));
+  }
 }
 
 const html = computed(() => {
@@ -87,14 +114,15 @@ const html = computed(() => {
 </script>
 
 <template>
-  <div v-if="html" class="md" v-html="html" @click="onClick" />
+  <div v-if="html" ref="mdRef" class="md" v-html="html" @click="onClick" />
   <p v-else class="md-empty">{{ empty ?? '还没有内容' }}</p>
 </template>
 
 <style scoped>
 .md {
-  font-size: 16px;
-  line-height: 1.75;
+  font-size: var(--reader-font-size, 16px);
+  line-height: var(--reader-line-height, 1.75);
+  font-family: var(--reader-font-family, var(--font-sans));
   color: var(--text);
   word-break: break-word;
 }
@@ -136,8 +164,8 @@ const html = computed(() => {
 
 /* `[[…]]` 行内链接：和编辑器里同一种蓝色底 */
 .md :deep(a.md-wikilink) {
-  padding: 0 2px;
-  border-radius: 4px;
+  padding: 0 3px;
+  border-radius: var(--r-xs);
   border-bottom: none;
   background: var(--accent-soft);
   cursor: pointer;
@@ -192,9 +220,9 @@ const html = computed(() => {
  */
 
 .md :deep(code) {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--surface);
+  padding: 2px 7px;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
   border: 1px solid var(--surface-border);
   font-family: var(--font-mono);
   font-size: 0.9em;
@@ -219,7 +247,10 @@ const html = computed(() => {
 
 .md :deep(blockquote) {
   margin: var(--sp-2) 0;
-  padding: var(--sp-1) var(--sp-2);
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--surface-border);
   border-left: 3px solid var(--accent-ring);
   color: var(--text-2);
 }
@@ -227,8 +258,21 @@ const html = computed(() => {
 .md :deep(table) {
   width: 100%;
   margin: var(--sp-2) 0;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--divider);
+  border-radius: var(--r-sm);
+  overflow: hidden;
   font-size: 15px;
+}
+
+.md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4) {
+  line-height: 1.35;
+  margin: 1.4em 0 0.5em;
+}
+
+.md :deep(p) {
+  line-height: var(--reader-line-height, var(--lh-relaxed));
 }
 
 /*
@@ -260,9 +304,20 @@ html[data-touch='1'] .md :deep(.table-scroll) td {
 
 .md :deep(th),
 .md :deep(td) {
-  padding: 8px 10px;
-  border: 1px solid var(--divider);
+  padding: 9px 12px;
+  border: none;
+  border-right: 1px solid var(--divider);
+  border-bottom: 1px solid var(--divider);
   text-align: left;
+}
+
+.md :deep(th:last-child),
+.md :deep(td:last-child) {
+  border-right: none;
+}
+
+.md :deep(tr:last-child td) {
+  border-bottom: none;
 }
 
 .md :deep(th) {
@@ -279,6 +334,7 @@ html[data-touch='1'] .md :deep(.table-scroll) td {
 .md :deep(img) {
   max-width: 100%;
   border-radius: var(--r-sm);
+  cursor: zoom-in;
 }
 
 .md-empty {

@@ -8,18 +8,22 @@
  *
  * 层级：`.rail` 20 < 本工具栏 21 < AppDialog 22 < `.toast` 30。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FolderDTO } from '@donote/shared';
 import { decodeId, foldersApi, notesApi } from '@/storage/notes';
 import { clearRemoval, markRemoval } from '@/storage/pending-removal';
 import { batchExecute, summarize } from '@/services/batch';
+import { writeNotesClipboard } from '@/services/note-clipboard';
 import { exportNotesToZip, zipFileName, type BatchExportFormat } from '@/services/export-batch';
 import { deliverZip } from '@/services/export-save';
 import { useSelectionStore, type SelectionContext, type SelectionSource } from '@/stores/selection';
 import { useSyncStore } from '@/stores/sync';
 import { useUiStore } from '@/stores/ui';
-import type { FolderRow } from '@/utils/folder-tree';
+import { flattenMoveTargets, type MoveTargetRow } from '@/utils/folder-tree';
+import { moveBack, moveFolder, moveNote, toastWithUndo, type MoveOrigin, type MoveTarget } from '@/services/note-move';
+import { restoreDeletedPaths } from '@/services/trash-undo';
 import AppDialog from '@/components/AppDialog.vue';
+import UiIcon from '@/components/UiIcon.vue';
 
 const props = withDefaults(defineProps<{
   context: SelectionContext;
@@ -31,8 +35,8 @@ const props = withDefaults(defineProps<{
   allIds: string[];
   /** 把 id 变成人看得懂的名字，用在汇总里 */
   labelOf: (id: string) => string;
-  /** 可移动到的位置；`context === 'folders'` 时父视图已按选中项排掉了自己与子树 */
-  targets?: FolderRow[];
+  /** 可移动到的位置（兼容旧传参；实际目标由组件按统一树自行加载并排除选中项） */
+  targets?: unknown[];
 }>(), {
   source: 'list',
 });
@@ -52,11 +56,28 @@ const confirm = ref<'' | 'remove' | 'purge'>('');
 const moveOpen = ref(false);
 const exportOpen = ref(false);
 
-interface PickRow {
-  folder: FolderDTO | null;
-  depth: number;
-}
-const pickRows = computed<PickRow[]>(() => [{ folder: null, depth: 0 }, ...(props.targets ?? [])]);
+const moveTargets = ref<MoveTargetRow[]>([]);
+const allFolders = ref<FolderDTO[]>([]);
+const allNotes = ref<import('@donote/shared').NoteSummaryDTO[]>([]);
+const moveLoading = ref(false);
+
+watch(moveOpen, async (open) => {
+  if (!open) return;
+  moveLoading.value = true;
+  try {
+    const [folderRes, noteRes] = await Promise.all([
+      foldersApi.list(),
+      notesApi.list({ limit: 100_000 }),
+    ]);
+    allFolders.value = folderRes.items;
+    allNotes.value = noteRes.items;
+    moveTargets.value = flattenMoveTargets(folderRes.items, noteRes.items, [...props.ids]);
+  } catch {
+    moveTargets.value = [];
+  } finally {
+    moveLoading.value = false;
+  }
+});
 
 const deleteLabel = computed(() =>
   props.context === 'trash' ? '彻底删除' : props.context === 'folders' ? '解散' : '删除',
@@ -112,7 +133,14 @@ async function run(
         progress.value = { done, total, verb };
       },
     });
-    ui.toast(summarize(result, verb), 4200);
+    const failedIds = new Set(result.failed.map((item) => item.id));
+    const okIds = items.filter((id) => !failedIds.has(id) && !result.aborted.includes(id));
+    if (props.context === 'notes' && verb === '删除' && okIds.length) {
+      const paths = okIds.map(decodeId);
+      toastWithUndo(summarize(result, verb), () => restoreDeletedPaths(paths), () => emit('done'));
+    } else {
+      ui.toast(summarize(result, verb), 4200);
+    }
     const first = result.failed[0];
     if (first) hintReason.value = `${props.labelOf(first.id)}：${first.message}`;
     else if (result.aborted.length) hintReason.value = '网盘暂时不接受请求，过一会儿再试';
@@ -152,9 +180,68 @@ function submitConfirm(): void {
     );
 }
 
-function submitMove(parentId: string | null): void {
+/** 批量移动：支持文件夹与笔记目标；成功后 5s toast 可撤销回原位 */
+async function submitMove(target: MoveTarget): Promise<void> {
   moveOpen.value = false;
-  void run('移动', (id) => moveOne(id, parentId));
+  if (busy.value || !props.ids.length) return;
+  busy.value = true;
+  progress.value = { done: 0, total: props.ids.length, verb: '移动' };
+  let ok = 0;
+  let failed = 0;
+  const moved: Array<{ kind: 'note' | 'folder'; id: string; origin: MoveOrigin }> = [];
+  // 移入普通笔记时第一篇会让目标静默升级（id 变），后续条目要跟着新目标 id 走
+  let currentTarget: MoveTarget = { ...target };
+  try {
+    for (const id of [...props.ids]) {
+      try {
+        if (props.context === 'folders') {
+          const folder = allFolders.value.find((f) => f.id === id);
+          const origin: MoveOrigin = folder?.parent_note_id
+            ? { kind: 'note', id: folder.parent_note_id }
+            : { kind: 'folder', id: folder?.parent_id ?? null };
+          const res = await moveFolder(id, currentTarget);
+          if (res.targetUpgraded && currentTarget.kind === 'note' && res.targetId) {
+            currentTarget = { ...currentTarget, id: res.targetId };
+          }
+          moved.push({ kind: 'folder', id: res.id, origin });
+        } else {
+          const note = allNotes.value.find((n) => n.id === id);
+          const origin: MoveOrigin = note?.parent_note_id
+            ? { kind: 'note', id: note.parent_note_id }
+            : { kind: 'folder', id: note?.folder_id ?? null };
+          const res = await moveNote(id, currentTarget);
+          if (res.targetUpgraded && currentTarget.kind === 'note' && res.targetId) {
+            currentTarget = { ...currentTarget, id: res.targetId };
+          }
+          moved.push({ kind: 'note', id: res.id, origin });
+        }
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+      progress.value = { done: ok + failed, total: props.ids.length, verb: '移动' };
+    }
+    if (ok) {
+      const failTail = failed ? `，${failed} 项失败` : '';
+      toastWithUndo(
+        `已移动 ${ok} 项${failTail}`,
+        async () => {
+          for (const record of moved) {
+            const back = await moveBack(record.kind, record.id, record.origin);
+            record.id = back.id;
+          }
+        },
+        () => emit('done'),
+      );
+    } else {
+      ui.toast('移动失败', 3600);
+    }
+    sel.exitSelecting();
+    emit('done');
+  } finally {
+    busy.value = false;
+    progress.value = null;
+  }
 }
 
 /**
@@ -186,10 +273,19 @@ async function submitExport(format: BatchExportFormat): Promise<void> {
 
 /* ------------------------------ 键盘 ------------------------------ */
 
+/** Shift+↑/↓ 连续扩选时的移动端（选区锚点仍是 sel.anchor） */
+let rangeCursor: string | null = null;
+
+/** 有没有比批量栏更高一层的弹层 / 菜单开着（它们的 Esc 由自己处理） */
+function overlayOpen(): boolean {
+  return Boolean(document.querySelector('.mask, .sheet-mask, [role="menu"], .dialog-mask'));
+}
+
 function onKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented) return;
   if (event.key === 'Escape') {
-    // 对话框自己处理 Esc，别把它和「退出多选」叠在一起
-    if (confirm.value || moveOpen.value) return;
+    // 对话框 / 动作菜单自己处理 Esc，别把它和「退出多选」叠在一起
+    if (overlayOpen()) return;
     sel.exitSelecting();
     return;
   }
@@ -198,9 +294,48 @@ function onKey(event: KeyboardEvent): void {
     !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   if (typing || busy.value) return;
 
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && !event.altKey && event.key.toLowerCase() === 'a') {
     event.preventDefault();
     sel.selectAll(props.allIds);
+    rangeCursor = null;
+    return;
+  }
+  if (mod && !event.altKey && (event.key.toLowerCase() === 'c' || event.key.toLowerCase() === 'x')) {
+    if (props.context !== 'notes' || !props.ids.length) return;
+    event.preventDefault();
+    const cut = event.key.toLowerCase() === 'x';
+    void writeNotesClipboard(cut ? 'cut' : 'copy', [...props.ids])
+      .then((payload) => ui.toast(cut ? `已剪切 ${payload.items.length} 篇笔记` : `已复制 ${payload.items.length} 篇笔记`))
+      .catch(() => ui.toast(cut ? '剪切失败' : '复制失败'));
+    return;
+  }
+  if (event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    // 多选态 Shift+↑/↓：以原来的锚点为起点逐条扩选 / 收选
+    const all = props.allIds;
+    if (!all.length) return;
+    event.preventDefault();
+    let anchorId = sel.anchor && all.includes(sel.anchor) ? sel.anchor : null;
+    if (!anchorId) anchorId = all.find((id) => sel.has(id)) ?? null;
+    if (!anchorId) {
+      anchorId = event.key === 'ArrowDown' ? all[0] : all[all.length - 1];
+      sel.anchor = anchorId;
+    }
+    if (sel.anchor !== anchorId) sel.anchor = anchorId;
+    let cursor = rangeCursor && all.includes(rangeCursor) && sel.has(rangeCursor) ? rangeCursor : null;
+    if (!cursor) {
+      const picked = all.map((id, index) => (sel.has(id) ? index : -1)).filter((index) => index >= 0);
+      const anchorIndex = all.indexOf(anchorId);
+      if (event.key === 'ArrowDown') {
+        cursor = all[picked.length ? Math.max(...picked, anchorIndex) : anchorIndex];
+      } else {
+        cursor = all[picked.length ? Math.min(...picked, anchorIndex) : anchorIndex];
+      }
+    }
+    const at = all.indexOf(cursor);
+    const next = Math.max(0, Math.min(all.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)));
+    rangeCursor = all[next];
+    sel.selectRange(all, rangeCursor);
     return;
   }
   if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -301,19 +436,26 @@ onBeforeUnmount(() => {
     >
       <p class="tip">把选中的 {{ ids.length }} 项放到：</p>
       <div class="folder-list pick-gap">
+        <button type="button" class="folder-pick" data-kind="root" :disabled="busy" @click="submitMove({ kind: 'root', id: null, label: '根目录' })">
+          <span class="target-row"><UiIcon name="home" :size="16" /><span>根目录 / 未归类</span></span>
+        </button>
         <button
-          v-for="row in pickRows"
-          :key="row.folder ? row.folder.id : '__root__'"
+          v-for="row in moveTargets"
+          :key="`${row.kind}:${row.id}`"
           type="button"
           class="folder-pick"
-          :data-id="row.folder ? row.folder.id : '__root__'"
+          :data-kind="row.kind"
+          :data-id="row.id"
           :disabled="busy"
-          :style="{ paddingLeft: `calc(var(--sp-2) + ${row.depth * 18}px)` }"
-          @click="submitMove(row.folder ? row.folder.id : null)"
+          @click="submitMove({ kind: row.kind, id: row.id, label: row.label })"
         >
-          <template v-if="row.folder">📁 {{ row.folder.name }}</template>
-          <template v-else>根目录</template>
+          <span class="target-row" :style="{ paddingLeft: `${row.depth * 16}px` }">
+            <UiIcon :name="row.kind === 'folder' ? 'folder' : 'note'" :size="16" />
+            <span class="target-label">{{ row.label }}</span>
+            <span class="target-kind">{{ row.kind === 'folder' ? '文件夹' : '笔记' }}</span>
+          </span>
         </button>
+        <p v-if="moveLoading" class="move-hint">加载中…</p>
       </div>
     </AppDialog>
   </Teleport>
@@ -322,6 +464,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .bar {
   position: fixed;
+  animation: batch-bar-in var(--dur) var(--ease-spring) both;
   /* 与 FAB 同一档：底部留白按内容节奏走，不再给底部导航栏让位 */
   --bar-bottom: var(--sp-4);
   bottom: var(--bar-bottom);
@@ -445,5 +588,45 @@ onBeforeUnmount(() => {
 
 .export-opt:disabled {
   opacity: 0.5;
+}
+</style>
+
+<style scoped>
+.target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.target-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.target-kind {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0.75;
+}
+.move-hint {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+</style>
+
+<style scoped>
+@keyframes batch-bar-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 14px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 </style>

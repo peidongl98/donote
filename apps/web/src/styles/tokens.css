@@ -103,6 +103,21 @@
     transparent 62%
   );
   --glass-inner-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.14);
+
+  /* 0.4.29：状态色 / 遮罩 / 高光等集中令牌（桌面端散落色值收口） */
+  --on-danger: #ffffff;
+  --status-ok: #3fb950;
+  --status-ok-soft: rgba(63 185 80 / 16%);
+  --status-warn: #d29922;
+  --status-warn-soft: rgba(210 153 34 / 18%);
+  --win-close: #c42b1c;
+  --sheen-strong: rgba(255, 255, 255, 0.28);
+  --sheen-mid: rgba(255, 255, 255, 0.35);
+  --accent-glow-soft: rgba(91, 168, 140, 0.22);
+  --accent-glow: rgba(91, 168, 140, 0.3);
+  --tbl-line: rgba(0, 0, 0, 0.06);
+  --tbl-head-bg: #f5f5f7;
+  --tbl-row-hover: rgba(0, 0, 0, 0.02);
 }
 
 /* 侧边栏展开时，主内容整体右移；折叠就不占位 */
@@ -187,20 +202,28 @@ html[data-theme='light'] {
    */
   --rail-solid: #f0f3f9;
   --rail-active: rgba(74, 111, 165, 0.12);
+
+  /* 桌面交互状态令牌（0.4.28 统一 hover / active / selected / focus） */
+  --hover-bg: rgba(15, 20, 25, 0.055);
+  --active-bg: rgba(15, 20, 25, 0.09);
+  --selected-bg: rgba(74, 111, 165, 0.14);
+  --focus-ring: rgba(74, 111, 165, 0.34);
+  --overlay-bg: rgba(15, 20, 25, 0.42);
 }
 
 /* ---------------------------- 暗色 ---------------------------- */
 html[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #0b1020;
-  --bg-glow-1: rgba(74, 111, 165, 0.22);
-  --bg-glow-2: rgba(104, 96, 190, 0.16);
+  /* 暗色三层明度拉开：背景 < 表面 < 次级表面 / 浮层 */
+  --bg: #070c17;
+  --bg-glow-1: rgba(74, 111, 165, 0.2);
+  --bg-glow-2: rgba(104, 96, 190, 0.14);
 
-  --surface: #141a2a;
-  --surface-2: #1b2233;
-  --surface-border: rgba(255, 255, 255, 0.09);
-  --divider: rgba(255, 255, 255, 0.06);
+  --surface: #0f1727;
+  --surface-2: #192338;
+  --surface-border: rgba(255, 255, 255, 0.1);
+  --divider: rgba(255, 255, 255, 0.07);
 
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -218,11 +241,88 @@ html[data-theme='dark'] {
   --danger: #e57373;
   --danger-soft: rgba(229, 115, 115, 0.12);
 
-  --glass-bg: rgba(20, 26, 42, 0.62);
-  --glass-border: rgba(255, 255, 255, 0.1);
-  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --glass-bg: rgba(18, 27, 46, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
 
-  --rail-bg: rgba(16, 21, 36, 0.78);
-  --rail-solid: #101524;
-  --rail-active: rgba(74, 111, 165, 0.24);
+  --rail-bg: rgba(11, 17, 32, 0.86);
+  --rail-solid: #0b1120;
+  --rail-active: rgba(106, 145, 200, 0.26);
+
+  --hover-bg: rgba(255, 255, 255, 0.065);
+  --active-bg: rgba(255, 255, 255, 0.11);
+  --selected-bg: rgba(106, 145, 200, 0.22);
+  --focus-ring: rgba(126, 165, 220, 0.55);
+  --overlay-bg: rgba(0, 0, 0, 0.56);
+  --tbl-line: rgba(255, 255, 255, 0.08);
+  --tbl-head-bg: #1a2130;
+  --tbl-row-hover: rgba(255, 255, 255, 0.03);
+}
+
+/* ==========================================================================
+   0.4.29 移动端语义令牌（令牌 lint 收口）：
+   文件夹色块 8 组（亮/暗各一套）、灯箱、遮罩、浮层阴影、开关滑块、边缘渐隐遮罩实体色。
+   ========================================================================== */
+:root {
+  /* 文件夹色块：低饱和底 + 深一档前景（按路径哈希稳定分配，见 MFolderRow.vue） */
+  --folder-tone-1-bg: #e8f0fb;
+  --folder-tone-1-fg: #3f6fb0;
+  --folder-tone-2-bg: #eaf5ee;
+  --folder-tone-2-fg: #3b8a5a;
+  --folder-tone-3-bg: #f7efe3;
+  --folder-tone-3-fg: #a5742f;
+  --folder-tone-4-bg: #f2ecf9;
+  --folder-tone-4-fg: #7757b3;
+  --folder-tone-5-bg: #e9f5f7;
+  --folder-tone-5-fg: #2f8391;
+  --folder-tone-6-bg: #fbeeee;
+  --folder-tone-6-fg: #b45454;
+  --folder-tone-7-bg: #f0f1f5;
+  --folder-tone-7-fg: #5b6578;
+  --folder-tone-8-bg: #fbf3df;
+  --folder-tone-8-fg: #9c7a1f;
+
+  /* 图片灯箱：始终深底白字（不随主题翻转） */
+  --m-lightbox-bg: rgba(8, 10, 14, 0.94);
+  --m-lightbox-fg: #ffffff;
+  --m-lightbox-btn: rgba(255, 255, 255, 0.14);
+  --m-lightbox-btn-strong: rgba(255, 255, 255, 0.16);
+
+  /* 移动端遮罩 / 浮起阴影 / 小控件 */
+  --m-overlay: rgba(0, 0, 0, 0.42);
+  --m-sheet-shadow: 0 -8px 32px rgba(0, 0, 0, 0.24);
+  --m-fab-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  --m-float-shadow: 0 8px 22px rgba(0, 0, 0, 0.14);
+  --m-pull-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  --m-chip-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --m-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  --m-knob-bg: #ffffff;
+  --m-knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --m-wide-shadow: 0 24px 64px rgba(0, 0, 0, 0.1);
+  /* mask-image 渐变里的不透明占位色（只取 alpha，不显示颜色） */
+  --m-mask-ink: #000000;
+}
+
+html[data-theme='dark'] {
+  /* 暗色下文件夹色块改为低透明度彩色底 + 提亮前景，避免浅色块在深底上刺眼 */
+  --folder-tone-1-bg: rgba(63, 111, 176, 0.28);
+  --folder-tone-1-fg: #9dbef0;
+  --folder-tone-2-bg: rgba(59, 138, 90, 0.28);
+  --folder-tone-2-fg: #8fd3ab;
+  --folder-tone-3-bg: rgba(165, 116, 47, 0.3);
+  --folder-tone-3-fg: #e0b779;
+  --folder-tone-4-bg: rgba(119, 87, 179, 0.3);
+  --folder-tone-4-fg: #c4a8ee;
+  --folder-tone-5-bg: rgba(47, 131, 145, 0.3);
+  --folder-tone-5-fg: #8acbd6;
+  --folder-tone-6-bg: rgba(180, 84, 84, 0.3);
+  --folder-tone-6-fg: #f0a3a3;
+  --folder-tone-7-bg: rgba(91, 101, 120, 0.34);
+  --folder-tone-7-fg: #b6c0d2;
+  --folder-tone-8-bg: rgba(156, 122, 31, 0.3);
+  --folder-tone-8-fg: #dcc377;
+
+  --m-seg-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --m-knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --m-wide-shadow: 0 24px 64px rgba(0, 0, 0, 0.3);
 }

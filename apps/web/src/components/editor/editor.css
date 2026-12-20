@@ -20,8 +20,9 @@
    * 基础字号由 --doc-font-size 给（工具栏的 ± 控制，存 localStorage）。
    * 标题与行内代码全是 em 相对单位，改这一个值它们就等比跟着变 —— 不落盘。
    */
-  font-size: var(--doc-font-size, 16px);
-  line-height: 1.75;
+  font-size: calc(var(--doc-font-size, 16px) * var(--reader-font-scale, 1));
+  line-height: var(--reader-line-height, 1.75);
+  font-family: var(--reader-font-family, var(--font-sans));
   color: var(--text);
   word-break: break-word;
   /* 撑满：正文短的时候，下方空白也算编辑器，点那儿光标才会落到文末 */
@@ -43,8 +44,8 @@
 .donote-surface .ProseMirror h6 {
   font-weight: 650;
   letter-spacing: -0.01em;
-  line-height: 1.35;
-  margin: 1.4em 0 0.5em;
+  line-height: 1.32;
+  margin: 1.55em 0 0.55em;
 }
 
 .donote-surface .ProseMirror > :first-child {
@@ -52,7 +53,8 @@
 }
 
 .donote-surface .ProseMirror h1 {
-  font-size: 1.7em;
+  font-size: 1.72em;
+  margin-top: 1.2em;
 }
 .donote-surface .ProseMirror h2 {
   font-size: 1.4em;
@@ -69,7 +71,8 @@
 /* ---------------------------- 段落 / 行内 ---------------------------- */
 
 .donote-surface .ProseMirror p {
-  margin: 0.7em 0;
+  margin: 0.72em 0;
+  line-height: var(--reader-line-height, var(--lh-relaxed));
 }
 
 .donote-surface .ProseMirror a {
@@ -81,9 +84,9 @@
 .donote-surface .ProseMirror code {
   font-family: var(--font-mono);
   font-size: 0.88em;
-  padding: 0.15em 0.4em;
-  border-radius: 6px;
-  background: var(--surface);
+  padding: 0.15em 0.42em;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
   border: 1px solid var(--surface-border);
 }
 
@@ -114,8 +117,11 @@
 /* ---------------------------- 引用 ---------------------------- */
 
 .donote-surface .ProseMirror blockquote {
-  margin: 0.8em 0;
-  padding: 0.1em 0 0.1em 1em;
+  margin: 0.9em 0;
+  padding: 0.7em 1em;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--surface-border);
   border-left: 3px solid var(--accent-ring);
   color: var(--text-2);
 }
@@ -150,17 +156,7 @@
  * 这里写的是色值不是 --surface-border：表格线要比面板边框更明显一点，
  * 表头底色也要跟单元格拉开一档。
  */
-.donote-surface .ProseMirror {
-  --tbl-line: rgba(0, 0, 0, 0.06);
-  --tbl-head-bg: #f5f5f7;
-  --tbl-row-hover: rgba(0, 0, 0, 0.02);
-}
-
-html[data-theme='dark'] .donote-surface .ProseMirror {
-  --tbl-line: rgba(255, 255, 255, 0.08);
-  --tbl-head-bg: #1a2130;
-  --tbl-row-hover: rgba(255, 255, 255, 0.03);
-}
+/* 表格三档颜色统一由 tokens.css 的 --tbl-line / --tbl-head-bg / --tbl-row-hover 提供（明暗各一套）。 */
 
 /*
  * 用 separate + 只画右/下边线，而不是 collapse：
@@ -186,7 +182,7 @@ html[data-theme='dark'] .donote-surface .ProseMirror {
   max-width: 100%;
   table-layout: fixed;
   border: 1px solid var(--tbl-line);
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -200,7 +196,7 @@ html[data-theme='dark'] .donote-surface .ProseMirror {
 
 .donote-surface .ProseMirror table::-webkit-scrollbar-thumb {
   background: var(--tbl-line);
-  border-radius: 3px;
+  border-radius: var(--r-pill);
 }
 
 .donote-surface .ProseMirror table::-webkit-scrollbar-track {
@@ -309,7 +305,7 @@ html[data-touch='1'] .donote-surface .ProseMirror td {
 /* 行内：跟着文字流走，只留一点内边距，不动行高 */
 .donote-surface .ProseMirror .donote-math-inline {
   padding: 0 2px;
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-smooth);
 }
@@ -422,7 +418,7 @@ html[data-touch='1'] .donote-surface .ProseMirror td {
 .donote-surface .ProseMirror .donote-wikilink {
   color: var(--accent);
   background: var(--accent-soft);
-  border-radius: 4px;
+  border-radius: var(--r-xs);
   padding: 0 2px;
   cursor: pointer;
 }
@@ -476,7 +472,7 @@ html[data-touch='1'] .donote-surface .ProseMirror td {
   background: none;
   color: inherit;
   padding: 0;
-  border-radius: 0;
+  border-radius: var(--r-xs);
 }
 
 /* 目标还不存在这件事仍然要说出来 */

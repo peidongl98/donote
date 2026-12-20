@@ -449,7 +449,7 @@ const menuTop = (): number => Math.min(top.value, window.innerHeight - 260);
   position: fixed;
   z-index: 16;
   height: 2px;
-  border-radius: 1px;
+  border-radius: var(--r-pill);
   background: var(--accent);
   pointer-events: none;
 }

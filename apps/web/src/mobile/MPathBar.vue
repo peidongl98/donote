@@ -28,10 +28,13 @@ function revealCurrent(): void {
   const railRect = el.getBoundingClientRect();
   const curRect = cur.getBoundingClientRect();
   const edge = 16;
+  const max = el.scrollWidth - el.clientWidth;
   if (curRect.right > railRect.right - edge) {
-    el.scrollLeft += curRect.right - (railRect.right - edge);
+    const want = el.scrollLeft + curRect.right - (railRect.right - edge);
+    // 当前层已在路径末端时直接滚到最右：不留下几像素可滚余量，右侧渐隐随之收起
+    el.scrollLeft = want > max - edge ? max : want;
   } else if (curRect.left < railRect.left + edge) {
-    el.scrollLeft -= railRect.left + edge - curRect.left;
+    el.scrollLeft = Math.max(0, el.scrollLeft - (railRect.left + edge - curRect.left));
   }
 }
 
@@ -88,7 +91,7 @@ watch(
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
   padding: 10px var(--m-pad) 2px;
-  animation: m-path-in var(--m-dur-2, 220ms) var(--m-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  animation: m-path-in 200ms var(--m-ease-spring, cubic-bezier(0.34, 1.32, 0.64, 1));
 }
 .m-pathbar::-webkit-scrollbar {
   display: none;
@@ -101,10 +104,10 @@ watch(
   gap: 1px;
   height: 38px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill, 999px);
   background: var(--m-card, var(--surface));
   border: 1px solid var(--m-card-line);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 3%);
+  box-shadow: var(--m-chip-shadow);
 }
 
 .m-path-sep {
@@ -124,7 +127,7 @@ watch(
   justify-content: center;
   height: 30px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--r-pill, 999px);
   font-size: 14px;
   font-weight: 550;
   line-height: 1;
@@ -140,6 +143,7 @@ watch(
 .m-path-chip.is-ancestor:active {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--text);
+  transform: scale(0.96);
 }
 
 .m-path-chip.is-current {
@@ -162,7 +166,7 @@ watch(
 @keyframes m-path-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(-8px);
   }
 }
 

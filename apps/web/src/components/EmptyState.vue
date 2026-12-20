@@ -23,7 +23,8 @@ withDefaults(
   </div>
 
   <div v-else class="empty">
-    <span class="mark" aria-hidden="true">
+    <div v-if="$slots.art" class="art"><slot name="art" /></div>
+    <span v-else class="mark" aria-hidden="true">
       <slot name="icon" />
     </span>
     <p class="title">{{ title }}</p>
@@ -88,6 +89,11 @@ withDefaults(
   border-radius: var(--r-lg);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.art {
+  width: min(280px, 100%);
+  margin-bottom: var(--sp-1);
 }
 
 .title {

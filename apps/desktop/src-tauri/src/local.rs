@@ -156,12 +156,50 @@ pub fn local_read(app: AppHandle, path: String) -> Result<tauri::ipc::Response, 
 /// 写文件。`data` 是 base64（前端把 string / ArrayBuffer 统一编码后传过来）。
 #[tauri::command]
 pub fn local_write(app: AppHandle, path: String, data: String) -> Result<(), String> {
-    let file = safe_join(Path::new(&root(&app).dir), &path)?;
-    let bytes = decode_base64(&data)?;
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if path.trim().is_empty() {
+        return Err("写入失败：路径为空".into());
     }
-    fs::write(&file, bytes).map_err(|e| format!("写不进去：{e}"))
+    let file = safe_join(Path::new(&root(&app).dir), &path)?;
+    if data.trim().is_empty() {
+        return Err("写入失败：内容为空".into());
+    }
+    let bytes = decode_base64(&data)?;
+    if bytes.is_empty() {
+        return Err("写入失败：内容为空".into());
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("写不进去：{e}"))?;
+    }
+    // 先写同目录临时文件再改名：写一半失败不会留下 0 字节 / 截断的原件
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = file.with_file_name(format!(
+        ".{}.{}.tmp",
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "donote".into()),
+        stamp
+    ));
+    if let Err(e) = fs::write(&temp, &bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("写不进去：{e}"));
+    }
+    if let Ok(meta) = fs::metadata(&temp) {
+        if meta.len() != bytes.len() as u64 {
+            let _ = fs::remove_file(&temp);
+            return Err(format!(
+                "写不进去：写入长度不符（{} / {}）",
+                meta.len(),
+                bytes.len()
+            ));
+        }
+    }
+    fs::rename(&temp, &file).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("写不进去：{e}")
+    })
 }
 
 #[tauri::command]

@@ -34,10 +34,12 @@ import type {
   WriteResult,
 } from '@/services/storage';
 import { StorageError } from '@/services/storage';
-import { inBackoff } from '@/storage/backoff';
+import { expireBackoff, inBackoff } from '@/storage/backoff';
+import { merge3 } from '@/utils/merge3';
 import type { CacheStore } from './store';
-import type { OutboxOp } from './outbox';
+import type { OutboxOp, OutboxUpgrade } from './outbox';
 import {
+  baseFile,
   binaryFile,
   emptyMeta,
   loadFolders,
@@ -88,12 +90,47 @@ function isQueueable(error: unknown): boolean {
   return error.status === 0 || error.status === 429 || error.status >= 500;
 }
 
+/** 普通笔记升级为页面形态（dir/X.md → dir/X/index.md）的本地先改计划 */
+export interface UpgradeNotePlan {
+  from: string;
+  to: string;
+  assetsFrom: string;
+  assetsTo: string;
+  /** 附件引用改写过的新正文；未提供表示正文不变（只搬文件/目录） */
+  body?: string;
+}
+
+/** 冲突快照（云端那一版，原样保存；展示 / 解决在 notes.ts 组装 DTO） */
+export interface StoredConflictSnapshot {
+  id: string;
+  /** 冲突笔记当时的相对路径 */
+  rel: string;
+  created_at: number;
+  /** 云端那一版的完整落盘文本（frontmatter + 正文） */
+  raw: string;
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof StorageError && (error.code === 'not_found' || error.status === 404);
+}
+
 /** 同一目录多久不重复校验。太短会把限流额度烧在反复切页上；跨进程保留，重开应用也算数 */
 const LIST_TTL_MS = 60_000;
 /** 后台校验的并行度。出网已被全局闸门压成串行，这里的 2 只是不让队列一条条空等 */
 const CHECK_CONCURRENCY = 2;
 /** 两次后台校验之间的最小间隔 */
 const CHECK_GAP_MS = 150;
+/**
+ * 本地已删 / 已搬走的旧路径记多久墓碑。
+ * 要覆盖「出站指令还在队列 / 刚补发完」的窗口：期间旧遍历或延迟到达的读取
+ * 可能从云端拿回旧副本，绝不能让它们把旧路径重新写回索引。
+ */
+const TOMBSTONE_MS = 30_000;
+/**
+ * revalidate 把云端新版换进缓存后，旧缓存正文保留多久作为「打开中的编辑器可能仍以它为底」的合并基线。
+ * 覆盖「后台换新 → 编辑器还没刷新 → 自动保存写出旧正文+新输入」的窗口（UI 静默期 3s + 防抖）。
+ */
+const SWAPPED_BASE_MS = 5_000;
 
 /** 服务端 mtime 只到秒，本地写入给的是毫秒，比较前一律压到秒 */
 function sameSecond(a: number, b: number): boolean {
@@ -126,6 +163,20 @@ export class CachedStorage implements StorageAdapter {
   private outbox: OutboxOp[] = [];
   private outboxSeq = 0;
   private outboxDraining: Promise<boolean> | null = null;
+  /** 每篇笔记一条写入串行链：同一篇同时只允许一个 pushWrite 在途，后到的排队合并 */
+  private writeQueues = new Map<string, Promise<void>>();
+  /**
+   * 同一路径的「缓存正文 / 索引行 / 基线 / 指纹」修改串行锁。
+   * 只包本地状态提交（不包网络等待），保证任何时刻缓存正文、etag、base 成对一致，
+   * 且 revalidate / write / acceptRemote / keepLocal / 结构操作不会互相穿插。
+   */
+  private pathLocks = new Map<string, Promise<void>>();
+  /** 冲突快照：云端那一版，按笔记 rel 归类，持久化到 conflicts.json */
+  private conflicts: StoredConflictSnapshot[] = [];
+  /** 本地刚删除 / 搬走的旧路径根 → 记录时刻（见 TOMBSTONE_MS） */
+  private tombstones = new Map<string, number>();
+  /** 后台 revalidate 换掉缓存正文时留下的旧正文（短时间内作编辑器保存的三路合并基线） */
+  private swappedBodies = new Map<string, { text: string; at: number }>();
   /** 后台有人等活了就敲一下（BackgroundWork 挂的），不用等 5 秒心跳 */
   private wake: (() => void) | null = null;
 
@@ -156,17 +207,52 @@ export class CachedStorage implements StorageAdapter {
       const raw = await this.store.read('outbox.json');
       const parsed = raw ? (JSON.parse(raw) as unknown) : [];
       if (Array.isArray(parsed)) {
-        this.outbox = parsed.filter(
-          (op): op is OutboxOp =>
-            !!op &&
-            typeof op === 'object' &&
-            typeof (op as OutboxOp).seq === 'number' &&
-            ['move', 'delete', 'mkdir', 'put'].includes((op as OutboxOp).kind),
-        );
+        this.outbox = parsed.filter((op): op is OutboxOp => {
+          if (!op || typeof op !== 'object') return false;
+          const kind = (op as OutboxOp).kind;
+          if (typeof (op as OutboxOp).seq !== 'number') return false;
+          if (!['move', 'delete', 'mkdir', 'put', 'upgrade'].includes(kind)) return false;
+          if (kind === 'upgrade') {
+            const up = op as unknown as Partial<OutboxUpgrade>;
+            return (
+              typeof up.from === 'string' &&
+              typeof up.to === 'string' &&
+              typeof up.assetsFrom === 'string' &&
+              typeof up.assetsTo === 'string' &&
+              typeof up.pushBody === 'boolean'
+            );
+          }
+          return true;
+        });
         this.outboxSeq = this.outbox.reduce((max, op) => Math.max(max, op.seq), 0);
       }
     } catch {
       this.outbox = [];
+    }
+    try {
+      const raw = await this.store.read('conflicts.json');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      this.conflicts = Array.isArray(parsed)
+        ? parsed.filter(
+            (item): item is StoredConflictSnapshot =>
+              !!item &&
+              typeof item === 'object' &&
+              typeof (item as StoredConflictSnapshot).id === 'string' &&
+              typeof (item as StoredConflictSnapshot).rel === 'string' &&
+              typeof (item as StoredConflictSnapshot).created_at === 'number' &&
+              typeof (item as StoredConflictSnapshot).raw === 'string',
+          )
+        : [];
+    } catch {
+      this.conflicts = [];
+    }
+  }
+
+  private async persistConflicts(): Promise<void> {
+    try {
+      await this.store.write('conflicts.json', JSON.stringify(this.conflicts));
+    } catch {
+      // 快照落盘失败不影响本地主版本（内存里仍保留）
     }
   }
 
@@ -183,7 +269,15 @@ export class CachedStorage implements StorageAdapter {
       | { kind: 'move'; from: string; to: string; sourceKnown?: boolean }
       | { kind: 'delete'; path: string }
       | { kind: 'mkdir'; path: string }
-      | { kind: 'put'; path: string },
+      | { kind: 'put'; path: string }
+      | {
+          kind: 'upgrade';
+          from: string;
+          to: string;
+          assetsFrom: string;
+          assetsTo: string;
+          pushBody: boolean;
+        },
   ): void {
     const full = { ...op, seq: ++this.outboxSeq, at: Date.now() } as OutboxOp;
     this.outbox.push(full);
@@ -305,7 +399,9 @@ export class CachedStorage implements StorageAdapter {
     }
   }
 
-  private async writeCache(rel: string, text: string): Promise<void> {
+  private async writeCache(rel: string, text: string): Promise<boolean> {
+    // 已删 / 已搬走的旧路径不许被延迟到达的读取重新写回索引
+    if (!this.meta.notes[rel] && this.isTombstoned(rel)) return false;
     try {
       await this.store.write(noteFile(rel), text);
       const row = this.row(rel);
@@ -314,8 +410,10 @@ export class CachedStorage implements StorageAdapter {
       this.scheduleSave();
       // 只在「从没缓存变成有缓存」时通知，列表里那篇要从浅灰变回正常色
       if (first) this.notify();
+      return true;
     } catch {
       // 缓存写不进去不影响正常读写
+      return false;
     }
   }
 
@@ -366,9 +464,132 @@ export class CachedStorage implements StorageAdapter {
     return this.meta.notes[rel]?.cached === true;
   }
 
+  /**
+   * 轻量核对：某条遍历快照里的条目是否仍是本地索引里的当前条目（路径未被删/搬走，mtime 未变）。
+   * 摘要补齐在遍历代数变化（例如界面刷新）后用它逐条放行/拒绝，不为了校验再走一遍目录树。
+   */
+  hasEntry(rel: string, mtime: number): boolean {
+    if (this.isTombstoned(rel)) return false;
+    const row = this.meta.notes[rel];
+    if (!row) return false;
+    return !mtime || row.mtime === mtime;
+  }
+
   /** 直接读本地副本，不碰网络。冲突处理要看本地版本时用 */
   localCopy(rel: string): Promise<string | null> {
     return this.readCache(rel);
+  }
+
+  /* ------------------------------ 冲突基线 / 快照 / 同步状态 ------------------------------ */
+
+  private async readBase(rel: string): Promise<string | null> {
+    try {
+      return await this.store.read(baseFile(rel));
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeBase(rel: string, text: string): Promise<void> {
+    try {
+      await this.store.write(baseFile(rel), text);
+    } catch {
+      // 基线写不进去：下次冲突走保守路径（保留本地 + 存远端快照）
+    }
+  }
+
+  private async removeBase(rel: string): Promise<void> {
+    try {
+      await this.store.remove(baseFile(rel));
+    } catch {
+      // 清不掉旧基线不影响正文
+    }
+  }
+
+  private markSynced(): void {
+    this.meta.lastSyncedAt = Date.now();
+    this.scheduleSave();
+  }
+
+  async syncStatus(): Promise<{ pending: number; draining: boolean; lastSyncedAt: number }> {
+    await this.ready;
+    return {
+      pending: this.outbox.length + this.dirtyCount(),
+      draining: this.outboxDraining !== null || this.writeQueues.size > 0,
+      lastSyncedAt: this.meta.lastSyncedAt ?? 0,
+    };
+  }
+
+  /** 手动重试：立刻结束退避、探一次离线态，然后把出站队列与 dirty 正文都补一轮 */
+  async retrySync(): Promise<void> {
+    await this.ready;
+    expireBackoff();
+    if (this.offline) {
+      const ok = await this.probe();
+      if (!ok) return;
+    }
+    await this.drainOutbox();
+    for (const path of Object.keys(this.meta.notes)) {
+      if (inBackoff()) break;
+      if (!this.meta.notes[path]?.dirty) continue;
+      try {
+        await this.pushWrite(path);
+      } catch (error) {
+        if (isOffline(error) || inBackoff()) break;
+      }
+    }
+    this.scheduleSave();
+    this.notify();
+    this.wake?.();
+  }
+
+  /** 落一条云端版本的冲突快照；相同 rel + raw 去重（PUT 失败重试不会堆重复快照） */
+  private async addConflictSnapshot(rel: string, raw: string): Promise<StoredConflictSnapshot> {
+    const existing = this.conflicts.find((item) => item.rel === rel && item.raw === raw);
+    if (existing) return existing;
+    let id = '';
+    do {
+      id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    } while (this.conflicts.some((item) => item.id === id));
+    const snapshot: StoredConflictSnapshot = { id, rel, created_at: Date.now(), raw };
+    this.conflicts.push(snapshot);
+    await this.persistConflicts();
+    this.notifyData();
+    return snapshot;
+  }
+
+  async conflictSnapshots(noteRel?: string): Promise<StoredConflictSnapshot[]> {
+    await this.ready;
+    return this.conflicts
+      .filter((item) => noteRel === undefined || item.rel === noteRel)
+      .map((item) => ({ ...item }))
+      .sort((a, b) => b.created_at - a.created_at);
+  }
+
+  async conflictSnapshot(id: string): Promise<StoredConflictSnapshot | null> {
+    await this.ready;
+    const hit = this.conflicts.find((item) => item.id === id);
+    return hit ? { ...hit } : null;
+  }
+
+  async removeConflictSnapshot(id: string): Promise<boolean> {
+    await this.ready;
+    const before = this.conflicts.length;
+    this.conflicts = this.conflicts.filter((item) => item.id !== id);
+    if (this.conflicts.length === before) return false;
+    await this.persistConflicts();
+    this.notifyData();
+    return true;
+  }
+
+  /** 内部：按路径谓词批量丢快照（删除 / 改名 / 移动 / 进回收站时清掉） */
+  private async dropConflictSnapshots(match: (rel: string) => boolean): Promise<void> {
+    if (!this.conflicts.length) return;
+    const kept = this.conflicts.filter((item) => !match(item.rel));
+    if (kept.length === this.conflicts.length) return;
+    this.conflicts = kept;
+    await this.persistConflicts();
+    this.notifyData();
   }
 
   /**
@@ -399,35 +620,44 @@ export class CachedStorage implements StorageAdapter {
   }
   /** 冲突时选「用云端」：把云端正文覆盖到副本上，清掉 dirty */
   async acceptRemote(rel: string): Promise<void> {
-    const text = await this.inner.read(rel);
-    await this.writeCache(rel, text);
-    const stat = await this.inner.stat(rel);
-    const row = this.row(rel);
-    row.mtime = stat.mtime;
-    row.etag = stat.etag;
-    row.remoteMtime = stat.mtime;
-    row.dirty = false;
-    row.baseEtag = undefined;
-    row.baseMtime = undefined;
-    this.scheduleSave();
-    this.notify();
+    await this.withPathLock(rel, async () => {
+      const text = await this.inner.read(rel);
+      const wrote = await this.writeCache(rel, text);
+      if (!wrote) throw new StorageError('other', '云端版本没能写入本地缓存', 500);
+      const stat = await this.inner.stat(rel);
+      const row = this.row(rel);
+      row.mtime = stat.mtime;
+      row.etag = stat.etag;
+      row.remoteMtime = stat.mtime;
+      row.dirty = false;
+      row.baseEtag = undefined;
+      row.baseMtime = undefined;
+      await this.removeBase(rel);
+      this.markSynced();
+      this.scheduleSave();
+      this.notify();
+    });
   }
 
   /** 冲突时选「保留本地」：把副本直接推上去，覆盖云端 */
   async keepLocal(rel: string): Promise<void> {
-    const body = await this.readCache(rel);
-    if (body === null) return;
-    const result = await this.inner.write(rel, body);
-    const row = this.row(rel);
-    row.dirty = false;
-    row.baseEtag = undefined;
-    row.baseMtime = undefined;
-    row.etag = result.etag || '';
-    row.remoteMtime = Date.now();
-    // 推上去的就是本地这份内容：保留本地时间戳，别让列表排序 / 摘要缓存键跟着推送时刻跳
-    this.markOnline();
-    this.scheduleSave();
-    this.notify();
+    await this.withPathLock(rel, async () => {
+      const body = await this.readCache(rel);
+      if (body === null) return;
+      const result = await this.inner.write(rel, body);
+      const row = this.row(rel);
+      row.dirty = false;
+      row.baseEtag = undefined;
+      row.baseMtime = undefined;
+      row.etag = result.etag || '';
+      row.remoteMtime = Date.now();
+      await this.removeBase(rel);
+      // 推上去的就是本地这份内容：保留本地时间戳，别让列表排序 / 摘要缓存键跟着推送时刻跳
+      this.markOnline();
+      this.markSynced();
+      this.scheduleSave();
+      this.notify();
+    });
   }
 
   /** 已缓存正文的笔记数 */
@@ -475,6 +705,11 @@ export class CachedStorage implements StorageAdapter {
     }, 200);
   }
 
+  /** 数据层（搜索补齐 / 冲突解决）主动请求界面重取一次数据 */
+  bumpData(): void {
+    this.notifyData();
+  }
+
   /* ------------------------------ 生命周期 ------------------------------ */
 
   async connect(config: StorageConfig): Promise<ConnectResult> {
@@ -511,6 +746,9 @@ export class CachedStorage implements StorageAdapter {
    */
   async readBytes(path: string): Promise<ArrayBuffer> {
     await this.ready;
+    if (!this.meta.attachments[path] && this.isTombstoned(path)) {
+      throw new StorageError('not_found', '条目不存在', 404);
+    }
     let cached: ArrayBuffer | null = null;
     try {
       cached = await this.store.readBytes(binaryFile(path));
@@ -520,6 +758,10 @@ export class CachedStorage implements StorageAdapter {
     if (cached !== null) return cached;
     try {
       const bytes = await this.inner.readBytes(path);
+      // 读取期间附件可能刚被删 / 搬走：不把旧路径的索引与字节缓存写回来
+      if (!this.meta.attachments[path] && this.isTombstoned(path)) {
+        throw new StorageError('not_found', '条目不存在', 404);
+      }
       try {
         await this.store.writeBytes(binaryFile(path), bytes);
         this.attachment(path).mtime = Date.now();
@@ -558,6 +800,12 @@ export class CachedStorage implements StorageAdapter {
       if (local !== null) return local;
     }
 
+    // 本地刚删 / 刚搬走、云端指令还没执行完的旧路径：按不存在处理，
+    // 不能把云上旧副本重新写回索引（旧遍历 / 延迟的摘要补齐会拿到这种路径）
+    if (!this.meta.notes[path] && this.isTombstoned(path)) {
+      throw new StorageError('not_found', '条目不存在', 404);
+    }
+
     if (options?.preferCache) {
       const cached = await this.readCache(path);
       if (cached !== null) {
@@ -573,6 +821,9 @@ export class CachedStorage implements StorageAdapter {
 
     try {
       const text = await this.inner.read(path);
+      if (!this.meta.notes[path] && this.isTombstoned(path)) {
+        throw new StorageError('not_found', '条目不存在', 404);
+      }
       await this.writeCache(path, text);
       this.markOnline();
       return text;
@@ -596,30 +847,80 @@ export class CachedStorage implements StorageAdapter {
     this.inflight.add(path);
     try {
       // 本地有未推的改动：副本就是最新版，别拿云端旧版来覆盖它
-      if (this.row(path).dirty) return;
+      const existing = this.meta.notes[path];
+      if (existing?.dirty) return;
+      // 本地刚删 / 搬走的旧路径：云端指令可能还没执行完，不能把旧行重建回来
+      if (!existing && this.isTombstoned(path)) return;
+      const stamp = this.rowStamp(existing);
+      const stillSame = (): boolean =>
+        this.meta.notes[path] === existing && this.rowStamp(existing) === stamp;
       const stat = await this.inner.stat(path);
-      const row = this.row(path);
+      // stat 返回后：期间本地写过 / 搬走 / 接受远端 / 同步提交过 → 整轮作废
+      if (!stillSame()) return;
+      if (!existing && this.isTombstoned(path)) return;
       this.markOnline();
-      const same = row.etag && stat.etag ? row.etag === stat.etag : sameSecond(row.mtime, stat.mtime);
+      const same =
+        existing && existing.etag && stat.etag
+          ? existing.etag === stat.etag
+          : sameSecond(existing?.mtime ?? 0, stat.mtime);
       if (same) {
-        /*
-         * 内容没变：只补指纹，mtime 保留本地时间。
-         * 服务端的 mtime 是「云端文件的最后写入时刻」，本地这份是「用户改它的时刻」——
-         * 两者只差几秒，但摘要缓存按 mtime 认版本，把本地时间换成服务端时间会让
-         * 刚改完的笔记在列表里摘要变空，更新时间也跟着跳。
-         */
-        if (!row.etag) row.etag = stat.etag;
-        row.remoteMtime = stat.mtime;
-        this.scheduleSave();
+        if (!existing) return;
+        await this.withPathLock(path, async () => {
+          if (!stillSame() || existing.dirty) return;
+          /*
+           * 内容没变：只补指纹，mtime 保留本地时间。
+           * 服务端的 mtime 是「云端文件的最后写入时刻」，本地这份是「用户改它的时刻」——
+           * 两者只差几秒，但摘要缓存按 mtime 认版本，把本地时间换成服务端时间会让
+           * 刚改完的笔记在列表里摘要变空，更新时间也跟着跳。
+           */
+          if (!existing.etag) existing.etag = stat.etag;
+          existing.remoteMtime = stat.mtime;
+          this.scheduleSave();
+        });
         return;
       }
-      // 对方换过版本：换成云端的时间与指纹，随后重新拉正文
-      row.mtime = stat.mtime;
-      row.etag = stat.etag;
-      row.remoteMtime = stat.mtime;
+      /*
+       * 对方换过版本：先把正文完整拉回来，再确认期间本地/云端都没再变。
+       * 在此之前**绝不**改 row.etag / mtime 或删基线 —— 否则会留下
+       * 「etag 已属新版、缓存正文还是旧版」的中间态，本地保存会拿错基线丢改动。
+       */
       const text = await this.inner.read(path);
-      await this.writeCache(path, text);
-      this.notifyData();
+      if (!stillSame()) return;
+      if (!existing && this.isTombstoned(path)) return;
+      let again: FileStat | null = null;
+      try {
+        again = await this.inner.stat(path);
+      } catch {
+        return;
+      }
+      if (stat.etag && again.etag && again.etag !== stat.etag) return;
+      if (!stillSame()) return;
+      if (!existing && this.isTombstoned(path)) return;
+      await this.withPathLock(path, async () => {
+        if (!stillSame() || existing?.dirty) return;
+        if (!existing && this.isTombstoned(path)) return;
+        const row = existing ?? this.row(path);
+        const before = existing ? await this.readCache(path) : null;
+        const wrote = await this.writeCache(path, text);
+        if (!wrote) {
+          if (!existing && this.meta.notes[path] === row) delete this.meta.notes[path];
+          return;
+        }
+        if (before !== null && before !== text) {
+          this.swappedBodies.set(path, { text: before, at: Date.now() });
+        }
+        // 缓存正文已换成与 stat 对应的这一版，此刻才一次性对齐指纹与基线
+        await this.removeBase(path);
+        row.mtime = stat.mtime;
+        row.etag = stat.etag ?? '';
+        row.remoteMtime = stat.mtime;
+        row.dirty = false;
+        row.baseEtag = undefined;
+        row.baseMtime = undefined;
+        this.markSynced();
+        this.scheduleSave();
+        this.notifyData();
+      });
     } catch (error) {
       if (isOffline(error)) this.markOffline();
       // 限流（503 / 429）不在这里处理：退避档位记在出网层，下一轮 enqueue 会读到
@@ -639,35 +940,52 @@ export class CachedStorage implements StorageAdapter {
    */
   async write(path: string, content: WriteContent, etag?: string): Promise<WriteResult> {
     await this.ready;
+    // 旧路径被重新写入：之前的删除 / 搬走墓碑作废
+    this.clearTombstone(path);
     if (typeof content !== 'string') {
       return this.writeBinary(path, content, etag);
     }
-    await this.writeCache(path, content);
-    const row = this.row(path);
-    if (!row.dirty) {
-      row.baseEtag = row.etag || '';
-      // 基线取「云端那一版」的时间，不取本地内容时刻：推送排队可能让服务端 mtime 晚好几秒
-      row.baseMtime = row.remoteMtime ?? row.mtime ?? 0;
-    }
-    row.dirty = true;
-    row.etag = '';
-    row.mtime = Date.now();
-    row.folder = parentOf(path);
-    if (path.toLowerCase().endsWith('.md')) {
-      const name = lastSegment(path);
-      const isPage = name.toLowerCase() === 'index.md' && path.includes('/');
-      row.title = isPage ? lastSegment(row.folder) : stemOf(name);
-    }
-    // 父目录链补进索引：新目录下的第一篇直接写进来时，列目录也看得到它
-    let acc = '';
-    for (const seg of row.folder.split('/').filter(Boolean)) {
-      acc = acc ? `${acc}/${seg}` : seg;
-      if (!this.folders.has(acc)) this.folders.add(acc);
-    }
-    this.scheduleSave();
-    this.notify();
-    this.wake?.();
-    return { etag: '', mtime: row.mtime };
+    // 与 revalidate / 远端接受 / 结构搬运互斥：取基线时缓存正文与 etag 必成对
+    return this.withPathLock(path, async () => {
+      const row = this.row(path);
+      const wasDirty = row.dirty;
+      // 首次本地改动：把改动前那份（云端基线 = 当前本地副本）存作三路合并的 base。
+      // 若后台 revalidate 刚把缓存换成新版，打开中的编辑器可能仍基于旧正文 —— 短窗口内用旧正文作基线，
+      // 让下一轮推送能把「本地新输入」与「云端新版」三路合并，而不是把云端改动当成用户删掉。
+      const previous = wasDirty ? null : await this.readCache(path);
+      const swapped = this.swappedBodies.get(path);
+      this.swappedBodies.delete(path);
+      const baseText =
+        !wasDirty && swapped && Date.now() - swapped.at <= SWAPPED_BASE_MS ? swapped.text : previous;
+      const wrote = await this.writeCache(path, content);
+      if (!wrote) throw new StorageError('other', '本地缓存写入失败，请稍后重试', 500);
+      if (!wasDirty) {
+        row.baseEtag = row.etag || '';
+        // 基线取「云端那一版」的时间，不取本地内容时刻：推送排队可能让服务端 mtime 晚好几秒
+        row.baseMtime = row.remoteMtime ?? row.mtime ?? 0;
+        if (baseText !== null) await this.writeBase(path, baseText);
+        else await this.removeBase(path);
+      }
+      row.dirty = true;
+      row.etag = '';
+      row.mtime = Date.now();
+      row.folder = parentOf(path);
+      if (path.toLowerCase().endsWith('.md')) {
+        const name = lastSegment(path);
+        const isPage = name.toLowerCase() === 'index.md' && path.includes('/');
+        row.title = isPage ? lastSegment(row.folder) : stemOf(name);
+      }
+      // 父目录链补进索引：新目录下的第一篇直接写进来时，列目录也看得到它
+      let acc = '';
+      for (const seg of row.folder.split('/').filter(Boolean)) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        if (!this.folders.has(acc)) this.folders.add(acc);
+      }
+      this.scheduleSave();
+      this.notify();
+      this.wake?.();
+      return { etag: '', mtime: row.mtime };
+    });
   }
 
   /**
@@ -710,6 +1028,7 @@ export class CachedStorage implements StorageAdapter {
       await this.inner.ensureDir(parentOf(path));
       const result = await this.inner.write(path, buffer, etag);
       this.markOnline();
+      this.markSynced();
       return result;
     } catch (error) {
       if (!cached || !isQueueable(error)) {
@@ -805,8 +1124,39 @@ export class CachedStorage implements StorageAdapter {
   private pendingGone(rel: string): boolean {
     if (!this.outbox.length) return false;
     for (const op of this.outbox) {
+      if (op.kind === 'upgrade') {
+        if (rel === op.from || rel === op.assetsFrom || rel.startsWith(`${op.assetsFrom}/`)) return true;
+        continue;
+      }
       const gone = op.kind === 'delete' ? op.path : op.kind === 'move' ? op.from : '';
       if (gone && (rel === gone || rel.startsWith(`${gone}/`))) return true;
+    }
+    return false;
+  }
+
+  /** 记下本地刚删 / 搬走的旧路径根 */
+  private markTombstone(path: string): void {
+    if (path) this.tombstones.set(path, Date.now());
+  }
+
+  /** 该路径（重新）被搬进来 / 写入 / 建目录：旧墓碑作废 */
+  private clearTombstone(path: string): void {
+    if (!this.tombstones.size) return;
+    for (const root of [...this.tombstones.keys()]) {
+      if (path === root || path.startsWith(`${root}/`)) this.tombstones.delete(root);
+    }
+  }
+
+  /** 旧路径在墓碑有效期内一律视为不存在，且不许把云上旧副本写回索引 */
+  private isTombstoned(rel: string): boolean {
+    if (!this.tombstones.size) return false;
+    const now = Date.now();
+    for (const [root, at] of this.tombstones) {
+      if (now - at > TOMBSTONE_MS) {
+        this.tombstones.delete(root);
+        continue;
+      }
+      if (rel === root || rel.startsWith(`${root}/`)) return true;
     }
     return false;
   }
@@ -825,6 +1175,11 @@ export class CachedStorage implements StorageAdapter {
         if (under(op.path, path)) state = 'exists';
       } else if (op.kind === 'put') {
         if (op.path === path) state = 'exists';
+      } else if (op.kind === 'upgrade') {
+        if (path === parentOf(op.to) || under(path, op.to) || under(path, op.assetsTo)) state = 'exists';
+        else if (path === op.from || path === op.assetsFrom || under(path, op.from) || under(path, op.assetsFrom)) {
+          state = 'gone';
+        }
       } else if (op.kind === 'delete') {
         if (under(path, op.path)) state = 'gone';
       } else {
@@ -850,7 +1205,9 @@ export class CachedStorage implements StorageAdapter {
             ? op.path
             : op.kind === 'put'
               ? parentOf(op.path)
-              : '';
+              : op.kind === 'upgrade'
+                ? parentOf(op.to)
+                : '';
       if (dest && (rel === dest || rel.startsWith(`${dest}/`))) return true;
     }
     return false;
@@ -868,7 +1225,7 @@ export class CachedStorage implements StorageAdapter {
 
     for (const entry of entries) {
       // 本地刚删 / 刚搬走、云端还没收到指令：旧条目不能被加回来
-      if (this.pendingGone(entry.path)) continue;
+      if (this.pendingGone(entry.path) || this.isTombstoned(entry.path)) continue;
       seen.add(entry.path);
       if (entry.isDirectory) {
         if (!this.folders.has(entry.path)) {
@@ -992,6 +1349,10 @@ export class CachedStorage implements StorageAdapter {
 
   async stat(path: string): Promise<FileStat> {
     await this.ready;
+    // 本地刚删 / 搬走的旧路径：云端指令可能还没执行完，不能把旧行重建回来
+    if (!this.meta.notes[path] && !this.folders.has(path) && this.isTombstoned(path)) {
+      throw new StorageError('not_found', '条目不存在', 404);
+    }
     // 本地索引已经知道这个路径：直接给本地答案（exists/pathExists 不再为一次存在性判断排队）
     const localRow = this.meta.notes[path];
     if (localRow) {
@@ -1042,12 +1403,54 @@ export class CachedStorage implements StorageAdapter {
 
   /* ------------------------------ 结构变更（本地先改，云端走 outbox 补发） ------------------------------ */
 
+  /**
+   * 普通笔记升级为页面形态（dir/X.md → dir/X/index.md）。
+   *
+   * 本地先落到新形态（note 行 / 缓存正文 / 附件索引与缓存字节 / 目录集合全部随 repath 走），
+   * 云端多步（建目录→MOVE 笔记→MOVE 附件→可选 PUT 正文）交给一条复合 `upgrade` op 幂等执行；
+   * 不拆成独立 mkdir/move/PUT，避免其中一步失败被跳过留下云上半升级状态。
+   * 正文补推与后续冲突基线都由该 op 收口，避免 MOVE 后旧 etag/mtime 被误判冲突。
+   */
+  async upgradeNote(plan: UpgradeNotePlan): Promise<void> {
+    await this.ready;
+    const { from, to, assetsFrom, assetsTo } = plan;
+    await this.withPathLocks([from, to, assetsFrom, assetsTo], async () => {
+      const source = this.meta.notes[from];
+      if (!source) throw new StorageError('not_found', '笔记不存在', 404);
+
+      // 本地先改到位
+      this.ensureParents(parentOf(to));
+      await this.repath(from, to);
+      if (assetsFrom !== assetsTo) {
+        this.ensureParents(parentOf(assetsTo));
+        await this.repath(assetsFrom, assetsTo);
+      }
+      const row = this.meta.notes[to];
+      // 有本地未推改动或正文引用改写 → 由 upgrade op 在搬完之后统一 PUT
+      const pushBody = Boolean(row?.dirty) || plan.body !== undefined;
+      if (plan.body !== undefined) {
+        // 不改 row.mtime：升级不应改变用户看到的笔记时间（列表排序 / 摘要缓存键保持稳定）
+        await this.writeCache(to, plan.body);
+      }
+      if (row) {
+        row.dirty = false;
+        row.baseEtag = undefined;
+        row.baseMtime = undefined;
+      }
+      this.enqueueOp({ kind: 'upgrade', from, to, assetsFrom, assetsTo, pushBody });
+      this.scheduleSave();
+      this.notify();
+    });
+  }
+
   async delete(path: string): Promise<void> {
     await this.ready;
-    await this.forget(path);
-    this.enqueueOp({ kind: 'delete', path });
-    this.scheduleSave();
-    this.notify();
+    await this.withPathLock(path, async () => {
+      await this.forget(path);
+      this.enqueueOp({ kind: 'delete', path });
+      this.scheduleSave();
+      this.notify();
+    });
   }
 
   /**
@@ -1055,15 +1458,22 @@ export class CachedStorage implements StorageAdapter {
    * 删目录时里面的东西会跟着在云端消失，索引必须一起清，否则列表会留下幽灵条目。
    */
   private async forget(path: string): Promise<void> {
+    this.markTombstone(path);
     const prefix = `${path}/`;
     const inSubtree = (rel: string): boolean => rel === path || rel.startsWith(prefix);
+    for (const rel of [...this.swappedBodies.keys()]) if (inSubtree(rel)) this.swappedBodies.delete(rel);
 
     await this.forgetCopy(path);
     for (const rel of Object.keys(this.meta.notes)) {
-      if (rel === path || !rel.startsWith(prefix)) continue;
+      if (!inSubtree(rel)) continue;
+      await this.removeBase(rel);
+      if (rel === path) continue;
       await this.forgetCopy(rel);
       delete this.meta.notes[rel];
     }
+    await this.removeBase(path);
+    // 删笔记 / 删文件夹 / 彻底删除：该笔记的冲突快照一起清掉
+    await this.dropConflictSnapshots(inSubtree);
     delete this.meta.notes[path];
     // 附件（二进制）同样在子树里一起摘掉：索引行与本地缓存都清
     for (const rel of Object.keys(this.meta.attachments)) {
@@ -1090,11 +1500,13 @@ export class CachedStorage implements StorageAdapter {
   async move(from: string, to: string): Promise<void> {
     await this.ready;
     if (from === to) return;
-    const sourceKnown = this.localExists(from) || this.outboxState(from) === 'exists';
-    await this.repath(from, to);
-    this.enqueueOp({ kind: 'move', from, to, sourceKnown });
-    this.scheduleSave();
-    this.notify();
+    await this.withPathLocks([from, to], async () => {
+      const sourceKnown = this.localExists(from) || this.outboxState(from) === 'exists';
+      await this.repath(from, to);
+      this.enqueueOp({ kind: 'move', from, to, sourceKnown });
+      this.scheduleSave();
+      this.notify();
+    });
   }
 
   /**
@@ -1103,8 +1515,14 @@ export class CachedStorage implements StorageAdapter {
    * 否则缓存优先后列表会同时显示新旧两个位置。
    */
   private async repath(from: string, to: string): Promise<void> {
+    this.markTombstone(from);
+    this.clearTombstone(to);
     const fromPrefix = `${from}/`;
     const inSubtree = (rel: string): boolean => rel === from || rel.startsWith(fromPrefix);
+    for (const rel of [...this.swappedBodies.keys()]) {
+      if (inSubtree(rel)) this.swappedBodies.delete(rel);
+    }
+    const intoTrash = to === '.trash' || to.startsWith('.trash/');
 
     for (const rel of Object.keys(this.meta.notes)) {
       if (!inSubtree(rel)) continue;
@@ -1113,6 +1531,20 @@ export class CachedStorage implements StorageAdapter {
       delete this.meta.notes[rel];
       row.folder = parentOf(next);
       this.meta.notes[next] = row;
+      // 冲突合并基线随笔记走（改名 / 移动保留；进回收站不再需要，直接清掉）
+      try {
+        const base = await this.store.read(baseFile(rel));
+        if (base !== null) {
+          if (intoTrash) {
+            await this.store.remove(baseFile(rel));
+          } else {
+            await this.store.write(baseFile(next), base);
+            await this.store.remove(baseFile(rel));
+          }
+        }
+      } catch {
+        // 基线搬不过去下一轮冲突走保守路径
+      }
       if (!row.cached) continue;
       try {
         const body = await this.store.read(noteFile(rel));
@@ -1124,6 +1556,8 @@ export class CachedStorage implements StorageAdapter {
         // 副本搬不过去下次读云端补上
       }
     }
+    // 改名 / 移动 / 进回收站：原路径的冲突快照一律清理（不跟着搬到新名字下）
+    await this.dropConflictSnapshots(inSubtree);
 
     // 附件（二进制）跟着路径走：索引行换键，已缓存的字节也搬到新键下
     for (const rel of Object.keys(this.meta.attachments)) {
@@ -1158,6 +1592,7 @@ export class CachedStorage implements StorageAdapter {
   async mkdir(path: string): Promise<void> {
     await this.ready;
     if (!path || this.folders.has(path)) return;
+    this.clearTombstone(path);
     this.folders.add(path);
     // 刚建的空目录本地就知道是空的：记成「列过」，打开它不用先发一次 PROPFIND
     this.listed.add(path);
@@ -1170,6 +1605,7 @@ export class CachedStorage implements StorageAdapter {
     await this.ready;
     const clean = path.replace(/^\/+|\/+$/g, '');
     if (!clean || this.folders.has(clean)) return;
+    this.clearTombstone(clean);
     let acc = '';
     for (const seg of clean.split('/').filter(Boolean)) {
       acc = acc ? `${acc}/${seg}` : seg;
@@ -1183,8 +1619,77 @@ export class CachedStorage implements StorageAdapter {
 
   /* ------------------------------ 出站队列执行 / 正文补推 ------------------------------ */
 
-  /** 把一篇 dirty 笔记推到云端。冲突时保留 dirty，交给 sync store 去生成冲突副本 */
+  /** 同一路径的本地状态提交互斥（见 pathLocks） */
+  private async withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+    const tail = this.pathLocks.get(path) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const next = tail.then(() => gate);
+    this.pathLocks.set(path, next);
+    await tail;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.pathLocks.get(path) === next) this.pathLocks.delete(path);
+    }
+  }
+
+  /** 多路径加锁：按路径字典序去重依次获取，避免两个相反方向的移动互相死锁 */
+  private async withPathLocks<T>(paths: string[], fn: () => Promise<T>): Promise<T> {
+    const keys = [...new Set(paths.filter(Boolean))].sort();
+    const run = (index: number): Promise<T> =>
+      index >= keys.length ? fn() : this.withPathLock(keys[index], () => run(index + 1));
+    return run(0);
+  }
+
+  /** 行状态指纹：revalidate 在途期间只要状态变了就作废整轮结果 */
+  private rowStamp(row: NoteRow | undefined): string {
+    if (!row) return '∅';
+    return [
+      row.dirty ? '1' : '0',
+      row.cached ? '1' : '0',
+      row.etag ?? '',
+      row.mtime ?? 0,
+      row.remoteMtime ?? '',
+      row.baseEtag ?? '',
+      row.baseMtime ?? '',
+      row.title ?? '',
+      row.folder ?? '',
+    ].join('|');
+  }
+
+  /**
+   * 推一篇 dirty 笔记到云端（同一篇严格串行）。
+   *
+   * 云端确实被别人改过时：
+   *   - 有共同基线 → 三路合并；能合就静默把合并版写回本地并 PUT，不生副本/快照；
+   *   - 合不了（或没有基线）→ 本地版保留为主并 PUT 覆盖云端，云端那一版先落「冲突快照」。
+   * 不再返回 conflict，也不自动 fork 新笔记；快照通过 conflictSnapshots()/notesApi 读取处理。
+   */
   async pushWrite(
+    path: string,
+  ): Promise<{ status: 'pushed' | 'conflict' | 'skipped'; remoteMtime?: number }> {
+    await this.ready;
+    const tail = this.writeQueues.get(path) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const next = tail.then(() => gate);
+    this.writeQueues.set(path, next);
+    await tail;
+    try {
+      return await this.pushWriteNow(path);
+    } finally {
+      release();
+      if (this.writeQueues.get(path) === next) this.writeQueues.delete(path);
+    }
+  }
+
+  private async pushWriteNow(
     path: string,
   ): Promise<{ status: 'pushed' | 'conflict' | 'skipped'; remoteMtime?: number }> {
     const row = this.meta.notes[path];
@@ -1200,38 +1705,216 @@ export class CachedStorage implements StorageAdapter {
       if (error instanceof StorageError && error.code === 'not_found') remote = null;
       else throw error;
     }
-    if (remote !== null) {
-      const changed =
-        baseEtag && remote.etag
-          ? remote.etag !== baseEtag
-          // 没有 etag 可用时退回 mtime；服务端只到秒，留 1 秒容差，
-          // 免得把自己上一次推送后的同一秒当成「别人改过」
-          : remote.mtime > baseMtime + 1000;
-      if (changed) return { status: 'conflict', remoteMtime: remote.mtime };
+    const changed =
+      remote !== null &&
+      (baseEtag && remote.etag
+        ? remote.etag !== baseEtag
+        // 没有 etag 可用时退回 mtime；服务端只到秒，留 1 秒容差
+        : remote.mtime > baseMtime + 1000);
+
+    const snapshot = async (): Promise<{
+      baseRaw: string | null;
+      localBody: string | null;
+      versionAtRead: number;
+    }> => {
+      let baseRaw: string | null = null;
+      let localBody: string | null = null;
+      let versionAtRead = 0;
+      await this.withPathLock(path, async () => {
+        baseRaw = await this.readBase(path);
+        localBody = await this.readCache(path);
+        versionAtRead = row.mtime;
+      });
+      return { baseRaw, localBody, versionAtRead };
+    };
+
+    if (!changed) {
+      const first = await snapshot();
+      if (first.localBody === null) return { status: 'skipped' };
+      if (first.baseRaw === null || first.baseRaw === first.localBody) {
+        return this.putLocalBody(path, row);
+      }
+      /*
+       * 指纹判「云端没变」，但缓存正文与基线不一致（本地确有改动）时仍做一次云端正文核验：
+       * 云端内容等于基线 → merge3 结果就是本地版；若 etag 相同却内容不同 / 基线错配，
+       * 会走真正的三路合并或保守快照，绝不盲 PUT 覆盖对方改动。
+       */
+      let remoteRaw: string;
+      try {
+        remoteRaw = await this.inner.read(path);
+        this.markOnline();
+      } catch (error) {
+        if (error instanceof StorageError && error.code === 'not_found') {
+          return this.putLocalBody(path, row);
+        }
+        throw error;
+      }
+      const latest = await snapshot();
+      if (latest.localBody === null) return { status: 'skipped' };
+      return this.mergeAndPush(path, row, {
+        remoteRaw,
+        baseRaw: latest.baseRaw,
+        localBody: latest.localBody,
+        versionAtRead: latest.versionAtRead,
+        baseEtag,
+        baseMtime,
+        remoteEtag: remote?.etag ?? '',
+        remoteMtime: remote?.mtime ?? Date.now(),
+      });
     }
-    const body = await this.readCache(path);
-    if (body === null) return { status: 'skipped' };
-    const versionAtRead = row.mtime;
-    const result = await this.inner.write(path, body);
-    /*
-     * 推上去的就是现在这份内容：记下「云端版本」的指纹与大致时间（PUT 完成时刻），
-     * 下次本地改动拿它当冲突基线 —— 推送排队可能隔了好几秒才上云，不能拿本地写入时刻去比。
-     */
-    row.etag = result.etag || '';
-    row.remoteMtime = Date.now();
-    if (row.mtime === versionAtRead) {
-      row.dirty = false;
-      row.baseEtag = undefined;
-      row.baseMtime = undefined;
-    } else {
-      // 推送期间用户又改了：这次 PUT 只把旧一版变成新的云端基线，新改动继续留在 dirty 里等下一轮
-      row.baseEtag = row.etag;
-      row.baseMtime = row.remoteMtime;
+
+    // 云端换过版本：读远端全文 + 共同基线，尝试三路合并
+    let remoteRaw: string;
+    try {
+      remoteRaw = await this.inner.read(path);
+      this.markOnline();
+    } catch (error) {
+      if (error instanceof StorageError && error.code === 'not_found') {
+        return this.putLocalBody(path, row);
+      }
+      throw error;
     }
-    // 同上：内容还是用户改的那一份，mtime 不动（列表顺序 / 摘要缓存键保持稳定）
+    const latest = await snapshot();
+    if (latest.localBody === null) return { status: 'skipped' };
+    return this.mergeAndPush(path, row, {
+      remoteRaw,
+      baseRaw: latest.baseRaw,
+      localBody: latest.localBody,
+      versionAtRead: latest.versionAtRead,
+      baseEtag,
+      baseMtime,
+      remoteEtag: remote?.etag ?? '',
+      remoteMtime: remote?.mtime ?? Date.now(),
+    });
+  }
+
+  private async mergeAndPush(
+    path: string,
+    row: NoteRow,
+    input: {
+      remoteRaw: string;
+      baseRaw: string | null;
+      localBody: string;
+      versionAtRead: number;
+      baseEtag: string;
+      baseMtime: number;
+      remoteEtag: string;
+      remoteMtime: number;
+    },
+  ): Promise<{ status: 'pushed' | 'conflict' | 'skipped'; remoteMtime?: number }> {
+    const { remoteRaw, baseRaw, localBody, versionAtRead, baseEtag, baseMtime, remoteEtag, remoteMtime } = input;
+
+    if (remoteRaw === localBody) {
+      // 内容一致（只是指纹变了）：对齐基线即可，不 PUT、不生快照
+      await this.withPathLock(path, async () => {
+        if (this.meta.notes[path] !== row) return;
+        row.etag = remoteEtag;
+        row.remoteMtime = remoteMtime || Date.now();
+        if (row.mtime === versionAtRead) {
+          row.dirty = false;
+          row.baseEtag = undefined;
+          row.baseMtime = undefined;
+          await this.removeBase(path);
+        } else {
+          row.baseEtag = row.etag;
+          row.baseMtime = row.remoteMtime;
+          await this.writeBase(path, localBody);
+        }
+        this.scheduleSave();
+        this.notify();
+      });
+      this.markOnline();
+      this.markSynced();
+      return { status: 'pushed' };
+    }
+
+    let chosen = localBody;
+    let mergedClean = false;
+    if (baseRaw !== null) {
+      const merged = merge3(baseRaw, localBody, remoteRaw);
+      if (merged.clean) {
+        chosen = merged.text;
+        mergedClean = true;
+      }
+    }
+    if (!mergedClean) {
+      // 真冲突（或没有基线）：本地版保留为主，先把云端这一版落成快照再覆盖云端
+      await this.addConflictSnapshot(path, remoteRaw);
+    }
+
+    let result: WriteResult;
+    try {
+      result = await this.inner.write(path, chosen);
+    } catch (error) {
+      if (isOffline(error)) this.markOffline();
+      throw error;
+    }
     this.markOnline();
-    this.scheduleSave();
-    this.notify();
+    this.markSynced();
+
+    // 状态提交与本地 write()/revalidate 互斥：期间用户又改了（mtime 变）就不能覆盖新改动
+    await this.withPathLock(path, async () => {
+      if (this.meta.notes[path] !== row) return;
+      if (mergedClean && chosen !== localBody && row.mtime === versionAtRead) {
+        await this.writeCache(path, chosen);
+      }
+      row.etag = result.etag || '';
+      row.remoteMtime = Date.now();
+      if (row.mtime === versionAtRead) {
+        row.dirty = false;
+        row.baseEtag = undefined;
+        row.baseMtime = undefined;
+        await this.removeBase(path);
+      } else {
+        /*
+         * 推送期间用户又改了：保留改动前的云端基线用于下一轮三路合并；
+         * 下一次的 base 是这次 PUT/合并所基于的本地版本（不是 chosen：合并版含对方改动，
+         * 新本地改动是在旧本地版上做的，用 localBody 作 base 才能把两边都并进去）。
+         */
+        row.baseEtag = baseEtag;
+        row.baseMtime = baseMtime;
+        await this.writeBase(path, localBody);
+      }
+      this.scheduleSave();
+      this.notify();
+      if (!mergedClean || chosen !== localBody) this.notifyData();
+    });
+    return { status: 'pushed' };
+  }
+
+  /** 正常路径（云端没变 / 云端不存在）：把本地缓存正文直接 PUT 上去 */
+  private async putLocalBody(
+    path: string,
+    row: NoteRow,
+  ): Promise<{ status: 'pushed' | 'conflict' | 'skipped'; remoteMtime?: number }> {
+    let body: string | null = null;
+    let versionAtRead = row.mtime;
+    await this.withPathLock(path, async () => {
+      body = await this.readCache(path);
+      versionAtRead = row.mtime;
+    });
+    if (body === null) return { status: 'skipped' };
+    const payload = body;
+    const result = await this.inner.write(path, payload);
+    await this.withPathLock(path, async () => {
+      if (this.meta.notes[path] !== row) return;
+      row.etag = result.etag || '';
+      row.remoteMtime = Date.now();
+      if (row.mtime === versionAtRead) {
+        row.dirty = false;
+        row.baseEtag = undefined;
+        row.baseMtime = undefined;
+        await this.removeBase(path);
+      } else {
+        row.baseEtag = row.etag;
+        row.baseMtime = row.remoteMtime;
+        await this.writeBase(path, payload);
+      }
+      this.scheduleSave();
+      this.notify();
+    });
+    this.markOnline();
+    this.markSynced();
     return { status: 'pushed' };
   }
 
@@ -1244,6 +1927,7 @@ export class CachedStorage implements StorageAdapter {
         const op = this.outbox[0];
         try {
           await this.execOutboxOp(op);
+          this.markSynced();
         } catch (error) {
           if (isOffline(error)) {
             this.markOffline();
@@ -1251,6 +1935,22 @@ export class CachedStorage implements StorageAdapter {
           }
           if (inBackoff() || (error instanceof StorageError && (error.status === 503 || error.status === 429))) {
             break;
+          }
+          /*
+           * 复合升级 op 承载云端多步搬迁：除明确的永久性拒绝（鉴权 / 权限 / 路径冲突等）外
+           * 一律留在队首下轮重试，不能像单步结构操作那样跳过 —— 跳过会留下云上半升级状态。
+           */
+          if (op.kind === 'upgrade') {
+            const permanent =
+              error instanceof StorageError &&
+              (error.code === 'unauthorized' ||
+                error.code === 'forbidden' ||
+                error.status === 400 ||
+                error.status === 401 ||
+                error.status === 403 ||
+                error.status === 409 ||
+                error.status === 412);
+            if (!permanent) break;
           }
           // 其它错误（权限 / 路径已不存在等）不堵住后面的操作：跳过这一条
           console.warn('[donote] 出站操作失败，已跳过', op.kind, op, error);
@@ -1288,6 +1988,10 @@ export class CachedStorage implements StorageAdapter {
       this.markOnline();
       return;
     }
+    if (op.kind === 'upgrade') {
+      await this.withPathLock(op.to, () => this.execUpgrade(op));
+      return;
+    }
     try {
       await this.inner.move(op.from, op.to);
       this.markOnline();
@@ -1297,11 +2001,96 @@ export class CachedStorage implements StorageAdapter {
       if (error.code === 'not_found' || error.status === 404) return;
       // 目标已存在：逐项合并，不覆盖对方同名文件
       if (error.code === 'conflict') {
-        await this.mergeMove(op.from, op.to);
+        await this.withPathLocks([op.from, op.to], () => this.mergeMove(op.from, op.to));
         return;
       }
       throw error;
     }
+  }
+
+  /**
+   * 执行复合升级 op：建目录 → MOVE 笔记 → MOVE 附件目录 → 可选 PUT 正文 → 刷新云端基线。
+   * 每一步都幂等（源 404 = 上次已做或本来就无），临时失败由 drainOutbox 保留队首重试。
+   */
+  private async execUpgrade(op: OutboxUpgrade): Promise<void> {
+    const dir = parentOf(op.to);
+    if (dir) await this.inner.ensureDir(dir);
+
+    // 1) 笔记文件：源不存在（上次已搬 / 新笔记从未上云，后面由 PUT 正文新建）都视为跳过
+    try {
+      await this.inner.move(op.from, op.to);
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+
+    // 2) 附件目录：没有附件 / 上次已搬 → 404 跳过
+    if (op.assetsFrom !== op.assetsTo) {
+      try {
+        await this.inner.move(op.assetsFrom, op.assetsTo);
+      } catch (error) {
+        if (!isNotFound(error)) throw error;
+      }
+    }
+
+    // 3) 最新正文：本地缓存里的（含引用改写后的版本；补发期间用户又改了也取最新）
+    const row = this.meta.notes[op.to];
+    const needBody = op.pushBody || Boolean(row?.dirty);
+    const bodyAt = row?.mtime;
+    let pushed = false;
+    if (needBody) {
+      const body = await this.readCache(op.to);
+      if (body !== null) {
+        await this.inner.write(op.to, body);
+        pushed = true;
+      }
+    }
+
+    /*
+     * 4) 刷新冲突基线：云端 MOVE 会换 ETag/mtime，沿用搬前的 base 会把
+     * 「升级后第一次保存 / 下次编辑」误判成别人改过而生冲突副本。
+     */
+    if (row) {
+      try {
+        const stat = await this.inner.stat(op.to);
+        row.etag = stat.etag || '';
+        row.remoteMtime = stat.mtime;
+        if (pushed && row.mtime === bodyAt) row.dirty = false;
+        if (row.dirty) {
+          // 补发期间用户又改了：这次推上去的是新的云端基线，新改动继续排队
+          row.baseEtag = row.etag;
+          row.baseMtime = row.remoteMtime;
+        } else {
+          row.baseEtag = undefined;
+          row.baseMtime = undefined;
+        }
+      } catch (error) {
+        const permanent =
+          error instanceof StorageError &&
+          (error.code === 'unauthorized' ||
+            error.code === 'forbidden' ||
+            error.status === 400 ||
+            error.status === 401 ||
+            error.status === 403 ||
+            error.status === 409 ||
+            error.status === 412);
+        if (!isNotFound(error) && !permanent) throw error;
+        if (row) {
+          if (isNotFound(error)) {
+            row.etag = '';
+            row.remoteMtime = 0;
+          }
+          // 拿不到新指纹也清掉搬之前的旧基线，避免下次拿旧 etag 误判冲突
+          if (!row.dirty) {
+            row.baseEtag = undefined;
+            row.baseMtime = undefined;
+          }
+        }
+      }
+    }
+
+    this.markOnline();
+    this.scheduleSave();
+    this.notify();
   }
 
   private async mergeMove(from: string, to: string): Promise<void> {

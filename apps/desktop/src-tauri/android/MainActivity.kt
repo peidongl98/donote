@@ -14,11 +14,18 @@ package com.donote.desktop
  */
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import java.io.File
+import java.io.FileOutputStream
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -190,6 +197,67 @@ class MainActivity : TauriActivity() {
           isAppearanceLightStatusBars = !dark
           isAppearanceLightNavigationBars = !dark
         }
+      }
+    }
+
+    /**
+     * 把网页给的二进制（base64）落进系统「下载」目录：`Download/DoNote/<name>`。
+     *
+     * 安卓 WebView 里 `navigator.share` 常常不存在，`<a download>` 也会被静默忽略 ——
+     * 导出整库备份只能走原生。Android 10+ 用 MediaStore.Downloads（无需存储权限，
+     * 完成后清 IS_PENDING）；旧版退回公共下载目录，不可写时退到应用外部下载目录。
+     * 同步返回：`saved` / `saved:<路径>` / `error:<原因>`（由网页决定 toast 还是报错）。
+     * JS bridge 线程本身不是主线程，文件读写不占 UI。
+     */
+    @JavascriptInterface
+    fun saveFile(name: String, dataB64: String): String {
+      return try {
+        if (dataB64.isEmpty()) return "error:文件内容为空"
+        val bytes = Base64.decode(dataB64, Base64.DEFAULT)
+        if (bytes.isEmpty()) return "error:文件内容解码为空"
+        val safeName = name.replace('/', '_').replace('\\', '_').trim().ifEmpty { "DoNote-Backup.zip" }
+        val mime = when (safeName.substringAfterLast('.', "").lowercase()) {
+          "zip" -> "application/zip"
+          "md", "txt" -> "text/plain"
+          else -> "application/octet-stream"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          val resolver = contentResolver
+          val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DoNote")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+          }
+          val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return "error:无法在下载目录创建文件"
+          try {
+            val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("无法打开输出流")
+            out.use { it.write(bytes) }
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            "saved:${Environment.DIRECTORY_DOWNLOADS}/DoNote/$safeName"
+          } catch (e: Exception) {
+            try {
+              resolver.delete(uri, null, null)
+            } catch (_: Exception) {
+            }
+            "error:${e.message ?: e.javaClass.simpleName}"
+          }
+        } else {
+          val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DoNote")
+          val dir = if ((publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            publicDir
+          } else {
+            File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "DoNote")
+          }
+          if (!dir.exists() && !dir.mkdirs()) return "error:无法创建下载目录"
+          val file = File(dir, safeName)
+          FileOutputStream(file).use { it.write(bytes) }
+          "saved:${file.absolutePath}"
+        }
+      } catch (e: Exception) {
+        "error:${e.message ?: e.javaClass.simpleName}"
       }
     }
   }
