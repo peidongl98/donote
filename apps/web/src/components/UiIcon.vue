@@ -87,7 +87,7 @@ const ICONS: Record<string, IconShape> = {
   chevronDown: { paths: ['m7 10 5 5 5-5'] },
   arrowUp: { paths: ['M12 19V5M6.5 10.5 12 5l5.5 5.5'] },
   refresh: { paths: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4.5v4.2h-4.2'] },
-  command: { paths: ['M9 6V5a2.5 2.5 0 1 0-2.5 2.5H9zm0 0v6m0 0v1a2.5 2.5 0 1 1-2.5-2.5H9zm0 0h6m0 0h1a2.5 2.5 0 1 0-2.5-2.5V6zm0 0v6m0 0h1a2.5 2.5 0 1 1-2.5 2.5V12z'] },
+  command: { paths: ['M15 6.2v11.6a2.8 2.8 0 1 0 2.8-2.8H6.2a2.8 2.8 0 1 0 2.8 2.8V6.2a2.8 2.8 0 1 0-2.8 2.8h11.6a2.8 2.8 0 1 0-2.8-2.8'] },
   eyeOff: { paths: ['M3 12s3.3-6.2 9-6.2S21 12 21 12s-3.3 6.2-9 6.2S3 12 3 12Z', 'M12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Z', 'M4 20 20 4'] },
   arrowRight: { paths: ['M5 12h13M13 6.5 18.5 12 13 17.5'] },
   arrowUpRight: { paths: ['M8 16 16 8M9.5 8H16v6.5'] },

@@ -13,7 +13,6 @@ import AppHeader from '@/components/AppHeader.vue';
 import BatchToolbar from '@/components/BatchToolbar.vue';
 import NoteCard from '@/components/NoteCard.vue';
 import NoteActionMenu from '@/components/NoteActionMenu.vue';
-import SelectToggle from '@/components/SelectToggle.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import ImportButton from '@/components/ImportButton.vue';
 import DeskSkeleton from '@/components/DeskSkeleton.vue';
@@ -234,19 +233,6 @@ function startPress(id: string, event: PointerEvent): void {
 function enterSelect(id: string): void {
   if (!sel.selecting) sel.enterSelecting('notes');
   if (id) sel.toggle(id);
-}
-
-/**
- * 顶栏「选择」：进入多选并选中第一条。
- *
- * 不选任何一条的话，底下的批量栏会显示「已选 0 项」，所有操作都按不动 ——
- * 用户会以为按钮坏了。选上第一条，栏里的动作立刻可用，也给了 Shift 范围选的锚点。
- */
-function startSelect(): void {
-  if (sel.selecting) return;
-  sel.enterSelecting('notes');
-  const first = visibleNotes.value[0];
-  if (first) sel.toggle(first.id);
 }
 
 /** 右键菜单里的「选择」：关菜单 + 从这一条开始多选 */
@@ -508,18 +494,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page" @click.self="onBlank" @pointerenter="navArea.current = 'main'">
-    <AppHeader :crumbs="[{ label: '全部笔记' }]">
-      <template #actions>
-        <SelectToggle
-          v-if="!loading && notes.length"
-          :selecting="sel.selecting"
-          @start="startSelect"
-          @exit="sel.exitSelecting()"
-        />
-        <!-- 顶栏也放一个导入：拖放之外还得有个明确入口（触屏尤其）。多选时让位 -->
-        <ImportButton v-if="!sel.selecting" label="导入" @done="refresh" />
-      </template>
-    </AppHeader>
+    <AppHeader :crumbs="[{ label: '全部笔记' }]" />
 
     <div class="page-body">
       <!-- 侧栏点了标签：顶上挂一条筛选条，点 × 回到全部 -->
@@ -692,7 +667,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .list-wrap {
-  margin-top: 0;
+  margin-top: var(--sp-2);
 }
 
 /*

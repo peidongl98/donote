@@ -31,6 +31,7 @@ import { mergeNoteContent } from './merge-content';
 import NoteEditor from '@/components/editor/NoteEditor.vue';
 import { clearBackHandler, goBack, setBackHandler } from './back';
 import { haptic } from './haptic';
+import { takeEditScroll } from './edit-scroll';
 import { nativeIme, syncNativeIme } from './keyboard';
 import { readerVars, reloadReaderPrefs } from './reader-prefs';
 import {
@@ -101,6 +102,65 @@ const lightboxOpen = ref(false);
 const lightboxImages = ref<string[]>([]);
 const lightboxIndex = ref(0);
 
+/* 阅读页 → 编辑页：首屏位置恢复（编辑器排版异步时等内容就绪；按顶部同一块正文对齐，失败退回像素） */
+const restoringScroll = ref(false);
+let restoreRaf = 0;
+let restoreDeadline = 0;
+
+function stopRestoreScroll(keepY = 0): void {
+  if (restoreRaf) {
+    cancelAnimationFrame(restoreRaf);
+    restoreRaf = 0;
+  }
+  if (keepY > 0 && bodyEl.value) bodyEl.value.scrollTop = keepY;
+  restoringScroll.value = false;
+}
+
+function restoreEditScroll(pos: ReturnType<typeof takeEditScroll>): void {
+  if (pos.y <= 0) return;
+  restoringScroll.value = true;
+  restoreDeadline = performance.now() + 3500;
+  let stable = 0;
+  const tick = (): void => {
+    const el = bodyEl.value;
+    if (!el) {
+      if (performance.now() < restoreDeadline) restoreRaf = requestAnimationFrame(tick);
+      else stopRestoreScroll();
+      return;
+    }
+    const bodyRect = el.getBoundingClientRect();
+    let target = -1;
+    if (pos.anchor) {
+      const blocks = el.querySelectorAll('.ProseMirror p, .ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror li, .ProseMirror blockquote, .ProseMirror pre, .ProseMirror table');
+      for (const block of blocks) {
+        const text = (block.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        if (text.startsWith(pos.anchor) || (pos.anchor.length >= 12 && text.includes(pos.anchor.slice(0, 12)))) {
+          const rect = block.getBoundingClientRect();
+          target = Math.max(0, Math.round(el.scrollTop + (rect.top - bodyRect.top) - pos.offset));
+          break;
+        }
+      }
+    }
+    if (target < 0) target = pos.y;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (max >= Math.min(target, pos.y) - 2) {
+      if (Math.abs(el.scrollTop - target) > 1) el.scrollTop = target;
+      if (Math.abs(el.scrollTop - target) <= 2) stable += 1;
+      else stable = 0;
+    } else {
+      stable = 0;
+    }
+    if (stable >= 2) {
+      stopRestoreScroll();
+      return;
+    }
+    if (performance.now() < restoreDeadline) restoreRaf = requestAnimationFrame(tick);
+    else stopRestoreScroll(pos.y);
+  };
+  restoreRaf = requestAnimationFrame(tick);
+}
+
 /* 外部合并 / 重载：编辑器不 watch modelValue，外部换正文时用 key 重建编辑器 */
 const editorEpoch = ref(0);
 const externalPending = ref(false);
@@ -164,24 +224,20 @@ async function load(keepPlaceholder = false): Promise<void> {
     loadError.value = isOfflineError(err) ? 'offline' : 'other';
   } finally {
     if (loadLatest.isLatest(token)) {
+      // 从阅读页点「编辑」进来：先挂隐藏类再显示正文，等编辑器撑开后恢复位置（避免闪回顶部）
+      let restorePos: ReturnType<typeof takeEditScroll> | null = null;
+      if (!loadError.value) {
+        const pos = takeEditScroll();
+        if (pos.y > 0) {
+          restoringScroll.value = true;
+          restorePos = pos;
+        }
+      }
       loading.value = false;
       void refreshConflicts();
-      // 从阅读页点「编辑」进来：保持原来读到的位置，不跳回标题
-      if (!loadError.value) {
-        let savedY = 0;
-        try {
-          savedY = Number(sessionStorage.getItem('donote.mobile.editScroll') || 0);
-          sessionStorage.removeItem('donote.mobile.editScroll');
-        } catch {
-          savedY = 0;
-        }
-        if (savedY > 0) {
-          void nextTick(() => {
-            requestAnimationFrame(() => {
-              if (bodyEl.value) bodyEl.value.scrollTop = savedY;
-            });
-          });
-        }
+      if (restorePos) {
+        const pos = restorePos;
+        void nextTick(() => restoreEditScroll(pos));
       }
     }
   }
@@ -811,6 +867,7 @@ watch(
     compareOpen.value = false;
     activeConflict.value = null;
     lightboxOpen.value = false;
+    stopRestoreScroll();
     externalPending.value = false;
     mergeHintShown = false;
     if (externalTimer) {
@@ -860,6 +917,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  stopRestoreScroll();
   clearBackHandler(onSystemBack);
   window.visualViewport?.removeEventListener('resize', onViewport);
   window.visualViewport?.removeEventListener('scroll', onViewport);
@@ -894,7 +952,7 @@ onBeforeUnmount(() => {
       <button type="button" class="m-action" @click="back">{{ loadError ? '返回' : '完成' }}</button>
     </header>
 
-    <div ref="bodyEl" class="m-body is-flush" @click.capture="onEditClick">
+    <div ref="bodyEl" class="m-body is-flush" :class="{ 'is-restoring-scroll': restoringScroll }" @click.capture="onEditClick">
       <!-- 另一端修改过：细圆角内联提示条（不弹窗、不打断编辑；点「查看」才打开对比抽屉） -->
       <div v-if="conflict && !loading && !loadError" class="m-conflict-bar" role="status" data-conflict-id="">
         <MIcon name="cloud" :size="18" class="m-conflict-ico" />
@@ -1046,6 +1104,10 @@ onBeforeUnmount(() => {
   from {
     opacity: 0;
   }
+}
+
+.m-edit .m-body.is-restoring-scroll {
+  visibility: hidden;
 }
 
 .m-edit .m-body {

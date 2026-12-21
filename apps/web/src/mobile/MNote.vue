@@ -27,6 +27,7 @@ import { resolveConflictDetailed } from './conflict-resolve';
 import { docFontSize } from '@/components/editor/doc-font';
 import { clearBackHandler, goBack, setBackHandler } from './back';
 import { haptic } from './haptic';
+import { saveEditScroll } from './edit-scroll';
 import { readerFontLabel, readerVars, reloadReaderPrefs, stepReaderFont } from './reader-prefs';
 import MIcon from './MIcon.vue';
 import MOffline from './MOffline.vue';
@@ -316,11 +317,25 @@ async function onMore(key: string): Promise<void> {
 /* ------------------------------ 滚动联动 ------------------------------ */
 
 function openEdit(): void {
-  try {
-    sessionStorage.setItem('donote.mobile.editScroll', String(Math.round(bodyEl.value?.scrollTop ?? 0)));
-  } catch {
-    /* 隐私模式忽略 */
+  const body = bodyEl.value;
+  const y = body?.scrollTop ?? 0;
+  let anchor = '';
+  let offset = 0;
+  if (body && y > 0) {
+    const bodyRect = body.getBoundingClientRect();
+    const blocks = body.querySelectorAll('.md p, .md h1, .md h2, .md h3, .md h4, .md li, .md blockquote, .md pre, .md table');
+    for (const el of blocks) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0 || rect.bottom <= bodyRect.top + 4) continue;
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text.length >= 3) {
+        anchor = text.slice(0, 36);
+        offset = Math.round(rect.top - bodyRect.top);
+      }
+      break;
+    }
   }
+  saveEditScroll({ y, anchor, offset });
   void router.push(`/m/edit/${id.value}`);
 }
 

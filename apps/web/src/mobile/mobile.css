@@ -340,7 +340,8 @@ html.is-lefty .m-fab {
   display: flex;
   align-items: flex-end;
   background: var(--m-overlay);
-  animation: m-fade var(--m-dur-2) var(--m-ease-out);
+  /* 不做整层淡入：入场过渡类只挂一帧，若基础规则还带 m-fade，类移除后反而开始整层透明渐显 */
+  animation: none;
 }
 
 .m-sheet {
@@ -746,8 +747,8 @@ html.is-lefty .m-fab-wrap {
 /* 底部抽屉：跟手下拉关闭（MSheet 内联 transform），入场更柔 */
 .m-sheet {
   border-radius: var(--r-xl, 24px) var(--r-xl, 24px) 0 0;
-  animation: m-up 220ms var(--m-ease-out);
-  will-change: transform;
+  /* 不做入场动画/提升层：ArkWeb 固定层启动动画时整屏重绘，会与笔记页出现一帧交错闪动 */
+  animation: none;
 }
 .m-sheet.is-dragging {
   animation: none;
@@ -1157,16 +1158,18 @@ html .m-app .m-folders .m-body.is-batch {
   animation: none;
 }
 
+/* 抽屉不做整层透明度过渡：ArkWeb 掉帧时半透明遮罩会把下面的笔记页透出来，看起来像菜单与页面交错闪动。
+   入场只让不透明的抽屉整体上滑，遮罩直接到位；离场只滑下抽屉。 */
 .m-sheet-t-enter-active,
 .m-sheet-t-leave-active {
-  transition: opacity var(--m-dur-2) var(--m-ease-out);
+  transition: none;
 }
 .m-sheet-t-enter-from,
 .m-sheet-t-leave-to {
-  opacity: 0;
+  opacity: 1;
 }
 .m-sheet-t-leave-active .m-sheet {
-  transition: transform 200ms var(--m-ease-in);
+  transition: transform 180ms var(--m-ease-in);
 }
 .m-sheet-t-leave-to .m-sheet {
   transform: translateY(100%);
