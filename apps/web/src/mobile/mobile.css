@@ -1512,8 +1512,17 @@ html .m-app .m-folders .m-body.is-batch {
 
 /* ------------------------------ 阅读偏好变量：编辑器 / 代码块 / 表格 ------------------------------ */
 .m-edit .m-canvas .ProseMirror {
-  font-size: calc(var(--doc-font-size, 16px) * var(--reader-font-scale, 1));
+  /* 与阅读页完全同一套字号（--doc-font-size +1.5px）与行高，避免换行点/每行高度不一致 */
+  font-size: calc((var(--doc-font-size, 16px) + 1.5px) * var(--reader-font-scale, 1));
   line-height: var(--reader-line-height, 1.82);
+}
+
+/* 编辑页去掉「文本框」外框与内边距：正文宽度、换行、字号、横向留白与阅读页 .sheet 一致 */
+.m-edit .m-canvas .donote-surface {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
 .m-reader .md,
 .m-edit .ProseMirror {

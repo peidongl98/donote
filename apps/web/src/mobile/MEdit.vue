@@ -1117,8 +1117,9 @@ onBeforeUnmount(() => {
 
 .m-title {
   width: 100%;
-  padding: 18px var(--m-pad) 8px;
-  font-size: calc(25px * var(--reader-font-scale, 1));
+  /* 与阅读页标题同一位置/字号：.sheet 顶距 10px + .title 上边距 6px = 16px；27px */
+  padding: 16px var(--m-pad) 8px;
+  font-size: calc(27px * var(--reader-font-scale, 1));
   font-family: var(--reader-font-family, inherit);
   font-weight: 700;
   line-height: 1.3;

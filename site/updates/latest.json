@@ -1,11 +1,11 @@
 {
-  "version": "0.4.31",
-  "notes": "阅读/编辑定位、更多菜单防闪与桌面主界面精简\n\n- 移动端阅读→编辑：按视口顶部同一段正文对齐位置并在就绪前隐藏正文，不再跳回标题或跳段；从真机长笔记（含 callout/代码块/图）验证停在同一段。\n- 移动端「更多」菜单（阅读页/编辑页）：彻底取消遮罩与抽屉的整层透明淡入及逐项动画，菜单整块直接不透明出现，不再与笔记页交错透出。\n- 桌面端「全部笔记」：搜索框与第一张笔记卡留出间距；标题栏仅保留标题与主题切换（移除选择/导入按钮）；命令面板图标重画为对称 ⌘ 轮廓；侧栏底部回收站/设置/命令面板/快捷键为独立圆角工具分组，四行等高同距。",
-  "pub_date": "2026-12-21T01:45:21Z",
+  "version": "0.4.32",
+  "notes": "移动端编辑页与阅读页排版完全对齐\n\n- 编辑页去掉正文「文本框」外框：无边框、无底色、无圆角、无内边距，正文宽度与横向留白和阅读页一致。\n- 编辑页正文字号改为与阅读页同一套（正文档 +1.5px 并跟随阅读偏好缩放），标题字号/位置对齐阅读页。\n- 实测同一篇长笔记：阅读页与编辑页首段 x=16、宽 358px、高 153px、17.5px / 30.625px 行高完全一致，换行点与每行高度相同；进入编辑仍按段落锚点停在原段。",
+  "pub_date": "2026-12-21T02:03:13Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHIzUFFkcFluWmdpVGp3UW1XaGZCb3BLYytCUGd1c3NtcWhMNldsL21BeHV1MGw5VHhlSWZEN1RCU0ExZmJQUi8vYktTZUhQVXp5U0JEdXduc3kzR3dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODE3NTIxCWZpbGU6RG9Ob3RlXzAuNC4zMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMxCmFSM1pxREh6TFk1d2dWV1ZnSnZlbTdldm1qUXRSR0x4WkErSGVWNXNOOHhwbzhraU1RNWJYV3QzdmJUNVlPSU5YRWRlcC92NWVReUpIWUFRR0IxMkFnPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.31-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGc1Q3RSYjR6R2Rxdm5xWkJSTDFMS3NNL1h4dHRyOWVySEhEUTh4Tmt4eGxWZm1HVUlDeGQ2NE9NOXZ3c1JxSHJYajdZMitqR0UwOHE2UEwrY1RicXdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODE4NTkzCWZpbGU6RG9Ob3RlXzAuNC4zMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMyCmgvNkZwY2VVb28wS3VROWUxcGkrbHkraEVwSzRES1p4OWluanZXYmNFM1U3K0pjUGxnd0VKbldENm9QbHNVR1djS0kyQTljejlIbWlzQzh2Z0xwZ0JBPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.32-win-x64.exe"
     }
   }
 }
