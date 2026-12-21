@@ -134,13 +134,7 @@ const settingsItem: NavItem = {
  */
 type NavEntry = NavItem | { kind: 'tree' };
 
-const entries: NavEntry[] = [
-  notesItem,
-  foldersItem,
-  { kind: 'tree' },
-  trashItem,
-  settingsItem,
-];
+const entries: NavEntry[] = [notesItem, foldersItem, { kind: 'tree' }];
 
 /**
  * 标签清单。数据变了（新建 / 改名 / 存盘 / 后台校验出云端有更新）就重算一次 ——
@@ -336,17 +330,35 @@ function onResizeKey(e: KeyboardEvent): void {
       </div>
     </nav>
 
-    <button type="button" class="help-entry" title="命令面板 (Ctrl+K / Ctrl+P)" @click="paletteState.open = true">
-      <UiIcon name="command" :size="17" />
-      <span>命令面板</span>
-      <kbd>Ctrl K</kbd>
-    </button>
-
-    <button type="button" class="help-entry" title="快捷键总览 (?)" @click="helpState.open = true">
-      <UiIcon name="keyboard" :size="17" />
-      <span>快捷键</span>
-      <kbd>?</kbd>
-    </button>
+    <!-- 工具与设置：独立分组，与上面的笔记 / 文件夹列表明确区分；四行等高等距 -->
+    <div class="rail-utility" role="navigation" aria-label="工具与设置">
+      <RouterLink
+        :to="trashItem.to"
+        class="utility-item"
+        :class="{ 'is-active': trashItem.match(route.path) && route.path !== '/login' }"
+      >
+        <UiIcon name="trash" :size="18" />
+        <span>回收站</span>
+      </RouterLink>
+      <RouterLink
+        :to="settingsItem.to"
+        class="utility-item"
+        :class="{ 'is-active': settingsItem.match(route.path) && route.path !== '/login' }"
+      >
+        <UiIcon name="settings" :size="18" />
+        <span>设置</span>
+      </RouterLink>
+      <button type="button" class="utility-item" title="命令面板 (Ctrl+K / Ctrl+P)" @click="paletteState.open = true">
+        <UiIcon name="command" :size="18" />
+        <span>命令面板</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <button type="button" class="utility-item" title="快捷键总览 (?)" @click="helpState.open = true">
+        <UiIcon name="keyboard" :size="18" />
+        <span>快捷键</span>
+        <kbd>?</kbd>
+      </button>
+    </div>
 
     <div class="rail-foot">
       <span class="hint">{{ dataPlaceText }}</span>
@@ -639,24 +651,59 @@ html[data-resizing] .rail-resizer::after {
   opacity: 1;
 }
 
-.help-entry {
+/* 底部工具区：四行（回收站 / 设置 / 命令面板 / 快捷键）同高、同内边距、同间距，
+   用独立圆角浅底分组与上方笔记/文件夹列表区分；横向负外边距抵消容器内边距，与导航文字左对齐 */
+.rail-utility {
+  flex: none;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 12px;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px -4px 0;
+  padding: 4px;
   border-radius: var(--r-md);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  transition: background-color var(--dur-fast) var(--ease-smooth), color var(--dur-fast) var(--ease-smooth);
+  background: color-mix(in srgb, var(--surface) 58%, transparent);
+  border: 1px solid var(--surface-border);
 }
 
-.help-entry:hover {
+.utility-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-xs);
+  font-size: var(--fs-sm);
+  text-align: left;
+  text-decoration: none;
+  color: var(--text-2);
+  transition:
+    background-color var(--dur-fast) var(--ease-smooth),
+    color var(--dur-fast) var(--ease-smooth);
+}
+
+.utility-item svg {
+  flex: none;
+  opacity: 0.85;
+}
+
+.utility-item:hover {
   background: var(--surface);
   color: var(--text);
 }
 
-.help-entry kbd {
+.utility-item.is-active {
+  background: var(--rail-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.utility-item.is-active svg {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.utility-item kbd {
   margin-left: auto;
   padding: 1px 7px;
   border-radius: var(--r-xs);
@@ -748,7 +795,8 @@ html[data-touch='1'] .new {
 }
 
 html[data-touch='1'] .nav-item,
-html[data-touch='1'] .tag-item {
+html[data-touch='1'] .tag-item,
+html[data-touch='1'] .utility-item {
   height: 40px;
 }
 

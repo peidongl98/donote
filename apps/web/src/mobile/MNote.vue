@@ -315,6 +315,15 @@ async function onMore(key: string): Promise<void> {
 
 /* ------------------------------ 滚动联动 ------------------------------ */
 
+function openEdit(): void {
+  try {
+    sessionStorage.setItem('donote.mobile.editScroll', String(Math.round(bodyEl.value?.scrollTop ?? 0)));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+  void router.push(`/m/edit/${id.value}`);
+}
+
 function onBodyScroll(): void {
   if (selVisible.value) selHide();
   const el = bodyEl.value;
@@ -324,7 +333,17 @@ function onBodyScroll(): void {
   if (y <= 8 || y >= max - 8) {
     barHidden.value = false;
   } else if (y > lastScrollTop + 6) {
-    barHidden.value = true;
+    if (!barHidden.value) {
+      barHidden.value = true;
+      try {
+        if (!localStorage.getItem('donote.mobile.barTapHint')) {
+          localStorage.setItem('donote.mobile.barTapHint', '1');
+          ui.toast('双击屏幕可重新显示编辑栏', 2600);
+        }
+      } catch {
+        /* 忽略 */
+      }
+    }
   } else if (y < lastScrollTop - 6) {
     barHidden.value = false;
   }
@@ -346,9 +365,24 @@ function decorateImages(): void {
   });
 }
 
+let lastBarTap = 0;
+
 function onReaderClick(event: MouseEvent): void {
   if (selectingText()) return;
   const target = event.target as HTMLElement | null;
+  // 编辑栏自动隐藏后：双击正文空白/文字重新唤醒（避免单击误触；链接/按钮/图片不参与）
+  if (barHidden.value && target && !target.closest('a,button,img')) {
+    const now = performance.now();
+    if (now - lastBarTap < 320) {
+      lastBarTap = 0;
+      barHidden.value = false;
+      haptic(4);
+      return;
+    }
+    lastBarTap = now;
+  } else if (!barHidden.value) {
+    lastBarTap = 0;
+  }
   const img = target?.closest?.('img') as HTMLImageElement | null;
   if (!img || !img.closest('.md') || img.closest('a')) return;
   const root = bodyEl.value;
@@ -625,7 +659,7 @@ onUnmounted(() => {
         <MIcon name="share" :size="20" />
         <span>分享</span>
       </button>
-      <button type="button" class="bar-btn" @click="router.push(`/m/edit/${id}`)">
+      <button type="button" class="bar-btn" @click="openEdit">
         <MIcon name="edit" :size="20" />
         <span>编辑</span>
       </button>

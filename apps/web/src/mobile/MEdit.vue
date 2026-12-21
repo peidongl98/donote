@@ -166,6 +166,23 @@ async function load(keepPlaceholder = false): Promise<void> {
     if (loadLatest.isLatest(token)) {
       loading.value = false;
       void refreshConflicts();
+      // 从阅读页点「编辑」进来：保持原来读到的位置，不跳回标题
+      if (!loadError.value) {
+        let savedY = 0;
+        try {
+          savedY = Number(sessionStorage.getItem('donote.mobile.editScroll') || 0);
+          sessionStorage.removeItem('donote.mobile.editScroll');
+        } catch {
+          savedY = 0;
+        }
+        if (savedY > 0) {
+          void nextTick(() => {
+            requestAnimationFrame(() => {
+              if (bodyEl.value) bodyEl.value.scrollTop = savedY;
+            });
+          });
+        }
+      }
     }
   }
   if (!loadError.value) void loadIndex();

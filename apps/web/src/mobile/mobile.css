@@ -746,7 +746,7 @@ html.is-lefty .m-fab-wrap {
 /* 底部抽屉：跟手下拉关闭（MSheet 内联 transform），入场更柔 */
 .m-sheet {
   border-radius: var(--r-xl, 24px) var(--r-xl, 24px) 0 0;
-  animation: m-up 280ms var(--m-ease-spring);
+  animation: m-up 220ms var(--m-ease-out);
   will-change: transform;
 }
 .m-sheet.is-dragging {
@@ -757,7 +757,7 @@ html.is-lefty .m-fab-wrap {
   transition: transform var(--m-dur-2) var(--m-ease-out);
 }
 .m-sheet-item {
-  animation: m-item-in 220ms var(--m-ease-out) both;
+  animation: none;
   transition:
     background-color var(--m-dur-1) var(--m-ease-out),
     transform var(--m-dur-1) var(--m-ease-spring);

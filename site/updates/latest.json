@@ -1,11 +1,11 @@
 {
-  "version": "0.4.29",
-  "notes": "统一为单一「笔记」模型，笔记可任意嵌套子笔记；无感冲突处理、命令面板与阅读偏好\n\n- **页面与笔记合并为一种「笔记」**：只剩「笔记」与「文件夹」；所有笔记都能直接新建子笔记/移入子笔记；不再区分页面与普通笔记，也不再出现「新建页面/新建子页面」等入口。老数据零迁移，标题、正文、时间、[[链接]]、附件不变。\n- **无感冲突处理**：同篇写入串行并合并连续编辑；云端有改动时先三路自动合并（不同段落静默合并、一边未改直接取新版），不再生成「冲突副本」笔记；真正同段冲突时本地版本保留为主，另一版存为该笔记快照，阅读/编辑页只出现一条可忽略的内联提示「发现另一端的修改」，点开可看左右 diff 对比并选择「采用对方的 / 保留我的 / 忽略」（改名换 id 自动同步路由）。\n- **移动端全新交互**：统一文件夹 Tab「文件夹 / 笔记」逐层浏览（笔记行带子笔记徽标与下钻箭头、路径条）；FAB 只留「新建笔记 / 新建文件夹」；阅读偏好（字号/行距/正文字体/恢复默认）；图片灯箱（双击/双指缩放、左右切换、下滑关闭）；表格/代码块快捷工具条；下拉刷新与再点当前 Tab 回顶刷新；选词复制浮条、双指调字号；长按/左滑/回收站多选批量（恢复/彻底删除/清空）；删除、移动、重命名后 5 秒内 toast 可撤销；空库三步引导与插画；宽屏/折叠屏两列与居中适配。\n- **桌面端效率与键盘标准**：`Ctrl+K`/`Ctrl+P` 命令面板；列表 `↑↓/j/k/Home/End/Enter/F2/Delete` 与 `Alt+←/→`、鼠标侧键前进后退；`Ctrl/Shift` 多选、`Ctrl+A/Esc`；`Ctrl+C/X/V` 支持编辑器富文本/源码/输入框与列表选中笔记的复制/剪切/粘贴（附件随行、自动副本命名）；编辑器 `Ctrl+Z`/重做；`?` 快捷键总览；阅读偏好与页宽记忆、图片灯箱；搜索 `tag:`/`in:` 语法、高亮、筛选与最近搜索、冷缓存正文渐进补齐；设置页同步状态（待补发/重试）与整库备份导出/合并/覆盖恢复（Android 原生写入 Download/DoNote，桌面另存为）。\n- **视觉与规范**：全套线性图标重画统一（桌面与移动同一规范）；能圆角处一律圆角，禁止直角与圆角并列；圆角/颜色令牌全仓 lint 清零；弹簧按压与入场/退场动效、滚动边缘文字渐隐、标题输入不再出现压正文框的蓝色焦点环；阅读/编辑排版（标题/段落/引用/代码/表格/图片）统一；去掉列表重挂载闪空态并为首次加载加入同形骨架屏。\n- **数据安全与离线**：新增三路合并基线、写入锁与失效墓碑，修复并发对账/删除窗口的静默丢改动；回收站副本写入后读回校验，失败保留原文；本地目录写文件改为临时文件+长度校验原子替换；附件离线缓存与补传、未缓存笔记离线占位。\n- 修复已知问题：自动合并后编辑器不刷新导致续写覆盖对方内容；冷缓存搜索补齐卡在部分结果；Android 导出备份假成功；回收站标题时间戳前缀；推送排队延迟被误判冲突副本。",
-  "pub_date": "2026-12-20T23:56:39Z",
+  "version": "0.4.30",
+  "notes": "移动阅读/编辑细节与桌面侧栏整理\n\n- 移动端阅读页：编辑栏自动隐藏后，双击正文即可重新唤出（首次隐藏时提示「双击屏幕可重新显示编辑栏」，链接/按钮/图片不参与避免误触）。\n- 移动端阅读→编辑：点「编辑」保持当前阅读位置，不再跳回标题。\n- 移动端「更多」菜单（阅读页与编辑页）：去掉整块菜单的顶部渐隐遮罩，去掉逐项入场与回弹造成的闪动，改为整块平滑上滑。\n- 桌面端侧栏：回收站 / 设置 / 命令面板 / 快捷键收进独立的「工具与设置」圆角分组，四行等高、同内边距、同间距，并与上方笔记/文件夹列表明确区分。",
+  "pub_date": "2026-12-21T00:54:17Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGpmUXRWaitVUDRXUk9EQUU0Rkhabi84L1BVN3ZnU2xqaURQRzZ0TWVtSTUxSVJNQ2RDVU1hdlpZNWF4ck96YUJsU3RyRGFCLzZIR2ErdEVSdHFmVUFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODEwOTk5CWZpbGU6RG9Ob3RlXzAuNC4yOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjI5CkFqZmhXS29yYU5wVmh2TVhUL29ueHF1TUZ6QytWakdmUmYrNHRyckFGUHlpdHN4NE1TRGUzbTNyUnp5c3QxemlnYzA2UUo1b3M1WFlSZzliamhHdkNBPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.29-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NG4rREJjbmhQU1QrQTNacnQwVlhrelJQM005dVVBekFkWWQyb0hYUFg4M3RiQ1dCZjU2R0tKMUIyVEJxMTRsZERId0F3bTRtbGxnek9CS2R6V1NsR1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODE0NDU3CWZpbGU6RG9Ob3RlXzAuNC4zMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMwCkRBbUE1b2RkNHFsaU8xbUFQRUZlU1FMYlZTR1VBT0R4NHoralZkQjlpSEFWbko3Z2MxWU1ZZ3AzbHpyL2tndXF2SnFRbXJjVzdLaElVMlVDdzh1WUNBPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.30-win-x64.exe"
     }
   }
 }

@@ -2,7 +2,7 @@
  * 移动端边缘文字渐隐。
  *
  * 给可滚动容器按溢出/滚动位置打状态类：
- *   纵向：is-fade-top / is-fade-bottom（.m-body / .m-sheet / .m-share-sheet）
+ *   纵向：is-fade-top / is-fade-bottom（.m-body / .m-share-sheet）—— 底部菜单（.m-sheet）不做渐隐
  *   横向：is-fade-left / is-fade-right（.m-pathbar / .m-tools）
  * 无溢出或滚到边界时该侧不加类（不淡出）。CSS 在 mobile.css 里按
  * `.m-edge-v` / `.m-edge-h` + 状态类画 12–16px mask-image。
@@ -13,7 +13,6 @@ type Axis = 'v' | 'h';
 
 const RULES: ReadonlyArray<{ selector: string; axis: Axis }> = [
   { selector: '.m-body', axis: 'v' },
-  { selector: '.m-sheet', axis: 'v' },
   { selector: '.m-share-sheet', axis: 'v' },
   { selector: '.m-pathbar', axis: 'h' },
   { selector: '.m-tools', axis: 'h' },
