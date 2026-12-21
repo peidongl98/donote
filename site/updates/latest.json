@@ -1,11 +1,11 @@
 {
-  "version": "0.4.34",
-  "notes": "修复双链误建空白笔记 + 导入同名透明处理\n\n- 点双链先强制同步最新标题索引：找到直接跳转；取不到索引时明确报「无法确认」并中止，不把无法确认当作缺失去新建；索引未就绪时链接显示中性色，不再误标红。\n- 目标确认不存在时，单击不再自动创建：桌面弹确认框、移动端弹底部确认抽屉「未找到『X』…要在当前笔记所在目录新建吗？」，确认后才创建并跳转；新建位置改为当前笔记所在目录（不再丢到根目录）。\n- 导入：开始前同步一次标题索引；已有同名（含同一批里重复标题）默认跳过并保留原笔记，不静默生成同名副本；完成提示列出跳过数量、标题样例，以及重名改名记录。\n- 双链统一样式保持：阅读为无框蓝色文字链接，编辑为蓝色下划线 `[[标题]]`。",
-  "pub_date": "2026-12-21T16:37:07Z",
+  "version": "0.4.35",
+  "notes": "修复双链索引未就绪样式 + 导入同名透明处理\n\n- 修复 0.4.34 的样式选择器笔误（索引未就绪时双链「检查中」中性色样式生效）。\n- 双链：点之前先同步最新标题索引，找到直接跳转；取不到索引明确提示不新建；确认不存在时桌面/移动端都先弹确认，确认后才在当前笔记目录创建。\n- 导入：开始前同步索引，已有同名（含同批重复标题）跳过并报告；完成提示列出跳过数量与标题样例。",
+  "pub_date": "2026-12-21T16:43:29Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHY1KzB2VzNOY3RVOXA3V2owZ0VOZXBwemQyajFncytHTVVlWE5pSWkrK2ZCNk9nbnozL3FjMXJNY3MvazkydElOS01SL09mNksyZk9lak9RakJSbXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODcxMDI2CWZpbGU6RG9Ob3RlXzAuNC4zNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM0CnRmanc1SG14WlNoSXJxMlI2MDNDeTNaSTV5VmhlT1IzTm0zR0dDZVFvVldTeXpOSVBwYmQweVhSbk9vazB4TCs4dWY5cTRia0t2ZGVNalRPcUk0QkF3PT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.34-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHZuK2xUYkp4Smx2VkxkT2l1cExxM0ZiRzA0SWRQRUZIWkRhclJWOU1PYmd6aWVCZ1VMRE9MWkF5dmRjaERZOE84TXpXcHhVMHRaR2dKeU9hbFQxamd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODcxNDA5CWZpbGU6RG9Ob3RlXzAuNC4zNV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM1ClRRY0pJc21Pb1AvY1lEZWp0bFdiYnlFNE9Od0JFeHFONFVVOS85NmV3dGJmUEpQTkxqVTRMVFREL1VvWjhJZjh5b3ZUeWVEbHFOckloNjdKV1RhZ0JnPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.35-win-x64.exe"
     }
   }
 }

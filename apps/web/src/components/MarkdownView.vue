@@ -175,7 +175,7 @@ const html = computed(() => {
   text-decoration-color: var(--accent);
 }
 
-./* 标题索引尚未就绪：中性色，不显示为缺失（也不应触发新建） */
+/* 标题索引尚未就绪：中性色，不显示为缺失（也不应触发新建） */
 .md :deep(a.md-wikilink.is-checking) {
   color: var(--text-2);
   text-decoration-color: color-mix(in srgb, var(--text-2) 35%, transparent);
