@@ -559,7 +559,17 @@ async function onMore(key: string): Promise<void> {
 /* ------------------------------ 笔记链接 ------------------------------ */
 
 async function openWikilink(name: string): Promise<void> {
-  const target = lookupTitle(titleIndex.value, name);
+  let target = lookupTitle(titleIndex.value, name);
+  if (!target) {
+    // 先刷新一次标题索引再判定缺失，避免把已存在的笔记误建成根目录空白副本
+    try {
+      const fresh = await notesApi.titleIndex();
+      titleIndex.value = fresh;
+      target = lookupTitle(fresh, name);
+    } catch {
+      /* 取不到索引才按缺失处理 */
+    }
+  }
   if (target) {
     await router.push(`/m/edit/${target}`);
     return;
@@ -576,6 +586,9 @@ async function openWikilink(name: string): Promise<void> {
 async function createNote(name: string): Promise<void> {
   if (lookupTitle(titleIndex.value, name)) return;
   try {
+    const fresh = await notesApi.titleIndex();
+    titleIndex.value = fresh;
+    if (lookupTitle(fresh, name)) return;
     const res = await notesApi.create({ title: name });
     titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
   } catch {

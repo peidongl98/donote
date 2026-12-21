@@ -350,8 +350,17 @@ async function loadBacklinks(): Promise<void> {
  * 新笔记建在**这篇所在的目录**，跟它摆在一起，而不是丢到根上。
  */
 async function ensureNote(name: string): Promise<string | null> {
-  const existing = lookupTitle(titleIndex.value, name);
-  if (existing) return existing;
+  let existing = lookupTitle(titleIndex.value, name);
+  if (!existing) {
+    // 先刷新标题索引再判定缺失：避免索引没加载完时把已存在的笔记误建成空白副本
+    try {
+      await loadTitleIndex();
+      existing = lookupTitle(titleIndex.value, name);
+    } catch {
+      /* 取不到索引才按缺失处理 */
+    }
+    if (existing) return existing;
+  }
   const dir = containerDirOf(decodeId(noteId.value));
   try {
     const res = await notesApi.create({ title: name, folder_id: dir ? encodeId(dir) : null });

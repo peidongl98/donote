@@ -462,58 +462,52 @@ function check(name, ok, detail = '') {
     );
     await settled();
 
-    // ---------- 导航 2b：页面块（独占一段）vs 行内链接（混在句子里） ----------
-    // 两条都要断言：只验一条会假绿 —— 全都变成块、或全都不变块，都能骗过单条断言。
-    //
-    // ⚠️ 这里必须**轮询等形状到位**，不能读完一次就下结论：
-    // 装饰（Decoration）是 ProseMirror 下一帧才画到 DOM 上的，改完正文立刻读会读到上一帧，
-    // 实测过「文档其实是对的、断言却报 blockCount=0」这种抖动。
-    const readBlockShape = async (timeout = 8000) => {
+    // ---------- 导航 2b：独占一段 / 句内统一为同一种无框双链 ----------
+    // 统一后不再有「页面块」形态：独占一段与句内都只是普通段落里的同款 `[[…]]` 链接。
+    // ⚠️ 装饰（Decoration）是 ProseMirror 下一帧才画到 DOM 上的，这里轮询等到装饰到位再断言。
+    const readLinkShape = async (expectLinks = 1, timeout = 8000) => {
       const probe = () =>
         page.evaluate(() => {
-          const block = document.querySelector('.donote-surface p.donote-wikilink-block');
-          const bracket = block?.querySelector('.donote-wikilink-bracket');
+          const links = Array.from(document.querySelectorAll('.donote-surface .donote-wikilink'));
+          const first = links[0];
           return {
-            blockCount: document.querySelectorAll('.donote-surface p.donote-wikilink-block').length,
-            blockName: block?.querySelector('.donote-wikilink')?.textContent ?? '',
-            // 方括号必须还在 DOM 里（只是用 font-size:0 藏起来，不是 display:none
-            // —— 后者光标进不去那一段，键盘就挪不到链接上改字了）
-            bracketFont: bracket ? getComputedStyle(bracket).fontSize : '',
-            inlineCount: document.querySelectorAll(
-              '.donote-surface p:not(.donote-wikilink-block) .donote-wikilink',
-            ).length,
+            linkCount: links.length,
+            texts: links.map((el) => el.textContent ?? ''),
+            blockCount: document.querySelectorAll('.donote-surface .donote-wikilink-block').length,
+            bracketHiddenCount: document.querySelectorAll('.donote-surface .donote-wikilink-bracket').length,
+            bg: first ? getComputedStyle(first).backgroundColor : '',
+            deco: first ? getComputedStyle(first).textDecorationLine : '',
           };
         });
       const deadline = Date.now() + timeout;
       let last = await probe();
-      while (last.blockCount !== 1 && Date.now() < deadline) {
+      while (last.linkCount < expectLinks && Date.now() < deadline) {
         await page.waitForTimeout(200);
         last = await probe();
       }
       return last;
     };
 
-    const soloState = await readBlockShape();
+    const soloState = await readLinkShape(1);
     check(
-      '导航 2b 独占一段的 [[…]] 渲染成页面块（方括号藏起来）',
-      soloState.blockCount === 1 && soloState.blockName === TARGET && soloState.bracketFont === '0px',
+      '导航 2b 独占一段的 [[…]] 与句内统一（不再有页面块，编辑态保留方括号、无底色）',
+      soloState.blockCount === 0 &&
+        soloState.bracketHiddenCount === 0 &&
+        soloState.linkCount >= 1 &&
+        soloState.texts.some((t) => t.includes(`[[${TARGET}]]`)) &&
+        (soloState.bg === 'rgba(0, 0, 0, 0)' || soloState.bg === 'transparent'),
       JSON.stringify(soloState),
     );
 
-    // 同一篇里再写一条**混在句子里**的，它必须还是行内链接。
-    //
-    // ⚠️ 这里**不要**再 `surface.click()` + `Control+End` 去挪光标：实测这样会抖 ——
-    // 点落的位置不一样，Control+End 又不一定真的挪到文末，回车偶尔会把上一条链接
-    // 从中间劈开（文档变成 `[[目标` / `]]相关：…`），断言就假失败。
-    // 直接回车即可：上一步刚用补全菜单插完链接，光标本来就停在那条链接的右端。
+    // 同一篇里再写一条**混在句子里**的，应该还是同一种链接样式（不做任何形态切换）。
     await page.keyboard.press('Enter');
     await page.waitForTimeout(200);
     await page.keyboard.type(`相关：[[${TARGET}]] 也提到过。`);
     await settled();
-    const mixedState = await readBlockShape();
+    const mixedState = await readLinkShape(2);
     check(
-      '导航 2b 混在句子里的 [[…]] 仍是行内链接（不变块）',
-      mixedState.blockCount === 1 && mixedState.inlineCount >= 1,
+      '导航 2b 句内 [[…]] 与独占段同款无框链接（不再切换形态）',
+      mixedState.blockCount === 0 && mixedState.linkCount >= 2,
       JSON.stringify(mixedState),
     );
 

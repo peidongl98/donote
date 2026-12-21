@@ -63,23 +63,11 @@ md.inline.ruler.before('escape', 'wikilink', (state, silent) => {
 md.renderer.rules.wikilink = (tokens, idx) => {
   const token = tokens[idx];
   const name = token.content;
-  const cls = [existsNow(name) ? 'md-wikilink' : 'md-wikilink is-missing'];
-  if (token.meta?.block) cls.push('is-block');
+  const cls = existsNow(name) ? 'md-wikilink' : 'md-wikilink is-missing';
   const esc = md.utils.escapeHtml(name);
-  return `<a class="${cls.join(' ')}" href="#" data-wikilink="${esc}" role="link">${esc}</a>`;
+  // 统一为蓝色文字链接：独占一段与句内一致，不显示方括号/底色/图标
+  return `<a class="${cls}" href="#" data-wikilink="${esc}" role="link">${esc}</a>`;
 };
-
-// 整段只有一个 `[[名字]]` → 标记成页面块（和编辑器同一判据）
-md.core.ruler.push('wikilink_block', (state) => {
-  const tokens = state.tokens;
-  for (let i = 0; i < tokens.length - 2; i += 1) {
-    if (tokens[i].type !== 'paragraph_open') continue;
-    const inline = tokens[i + 1];
-    if (inline?.type !== 'inline' || inline.children?.length !== 1) continue;
-    const child = inline.children[0];
-    if (child.type === 'wikilink') child.meta = { ...(child.meta as object | null), block: true };
-  }
-});
 
 const mdRef = ref<HTMLElement | null>(null);
 
@@ -162,55 +150,30 @@ const html = computed(() => {
   border-bottom: 1px solid var(--accent-ring);
 }
 
-/* `[[…]]` 行内链接：和编辑器里同一种蓝色底 */
+/* `[[…]]` 统一为无框文字链接：只有强调色文字 + 细下划线，独占一段也一样 */
 .md :deep(a.md-wikilink) {
-  padding: 0 3px;
-  border-radius: var(--r-xs);
+  padding: 0;
+  border-radius: 0;
   border-bottom: none;
-  background: var(--accent-soft);
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
   cursor: pointer;
+  transition: text-decoration-color var(--dur-fast) var(--ease-smooth);
+}
+
+.md :deep(a.md-wikilink:hover) {
+  text-decoration-color: var(--accent);
 }
 
 .md :deep(a.md-wikilink.is-missing) {
   color: var(--danger);
-  background: var(--danger-soft);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
-}
-
-/* 独占一段的 `[[…]]`：页面块，图标 + 整行可点，对齐编辑器里的样子 */
-.md :deep(a.md-wikilink.is-block) {
-  display: flex;
-  align-items: center;
-  gap: 0.55em;
-  padding: 0.4em 0.7em;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text);
-  transition: background-color var(--dur-fast) var(--ease-smooth);
-}
-
-.md :deep(a.md-wikilink.is-block:hover) {
-  background: var(--accent-soft);
-}
-
-.md :deep(a.md-wikilink.is-block::before) {
-  content: '';
-  flex: none;
-  width: 17px;
-  height: 17px;
-  background-color: currentColor;
-  opacity: 0.7;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3h7.2L19 7.8V21H7Z' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M15 3v5h4' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 3h7.2L19 7.8V21H7Z' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M15 3v5h4' fill='none' stroke='%23000' stroke-width='1.7' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / contain no-repeat;
-}
-
-.md :deep(a.md-wikilink.is-block.is-missing) {
-  color: var(--danger);
-  background: transparent;
-  text-decoration: none;
+  text-decoration-color: var(--danger);
 }
 
 /*

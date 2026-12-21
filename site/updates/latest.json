@@ -1,11 +1,11 @@
 {
-  "version": "0.4.32",
-  "notes": "移动端编辑页与阅读页排版完全对齐\n\n- 编辑页去掉正文「文本框」外框：无边框、无底色、无圆角、无内边距，正文宽度与横向留白和阅读页一致。\n- 编辑页正文字号改为与阅读页同一套（正文档 +1.5px 并跟随阅读偏好缩放），标题字号/位置对齐阅读页。\n- 实测同一篇长笔记：阅读页与编辑页首段 x=16、宽 358px、高 153px、17.5px / 30.625px 行高完全一致，换行点与每行高度相同；进入编辑仍按段落锚点停在原段。",
-  "pub_date": "2026-12-21T02:03:13Z",
+  "version": "0.4.33",
+  "notes": "双链显示统一 + 修复误建空白笔记\n\n- 桌面/移动双链统一：阅读时 `[[标题]]` 显示为蓝色文字链接（无方括号、无底色框、无图标，独占一段与句内完全一致）；编辑时（桌面与移动）显示蓝色下划线 `[[标题]]`，不再有蓝色圆角底框和独段图标块；缺失目标仍为红色点状下划线。\n- 修复 Wikilink 误建空白副本：标题索引尚未加载完或过期时点击双链会被当成缺失并新建空白笔记；现在桌面/移动点击缺失双链前先刷新一次标题索引，存在就跳转，确认缺失才创建。\n- 数据修复：已把因此误生的根目录空白 `CUI6102 理论体系笔记.md`（正文为空）移入回收站 `.trash`，原 `CUI6102/CUI6102 理论体系笔记/index.md`（3868 字节）完好；刷新/重开应用后可正常打开。",
+  "pub_date": "2026-12-21T14:36:42Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGc1Q3RSYjR6R2Rxdm5xWkJSTDFMS3NNL1h4dHRyOWVySEhEUTh4Tmt4eGxWZm1HVUlDeGQ2NE9NOXZ3c1JxSHJYajdZMitqR0UwOHE2UEwrY1RicXdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODE4NTkzCWZpbGU6RG9Ob3RlXzAuNC4zMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMyCmgvNkZwY2VVb28wS3VROWUxcGkrbHkraEVwSzRES1p4OWluanZXYmNFM1U3K0pjUGxnd0VKbldENm9QbHNVR1djS0kyQTljejlIbWlzQzh2Z0xwZ0JBPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.32-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NG1PMlBYbUZFbHJJa3JKeHAvdmxZeFBla2F6WjR2UUErdHNqV3Qvcko2UlQyMElTMFdiU2NiZ1M2c1AzNXQrWm1zaFpmNlVhcHZBV1A3UHhrNHZGbkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODYzODAyCWZpbGU6RG9Ob3RlXzAuNC4zM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMzCk1McWJPWmQrTENaSVRXRmQyL0s4Nm93bnN3MmwxdGorSy9Cc1lBVlp3NndNVzRTblNGYTl6UFhZY0UwVHVKTVd4eVBwT1NwN0p5TDljT29CVENUMUJnPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.33-win-x64.exe"
     }
   }
 }

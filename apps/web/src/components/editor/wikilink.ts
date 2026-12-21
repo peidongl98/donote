@@ -124,22 +124,8 @@ export function wikilinks(handlers: WikilinkHandlers) {
               const cls = handlers.resolve(span.name)
                 ? 'donote-wikilink'
                 : 'donote-wikilink is-missing';
-
-              if (!span.block) {
-                decos.push(Decoration.inline(span.from, span.to, { class: cls }));
-                continue;
-              }
-
-              /*
-               * 页面块：整段挂一个 class 出底色与图标，两个方括号各自藏掉。
-               * 方括号的字符还在文档里 —— 落盘那块一个字节都没动，只是画不出来。
-               */
-              decos.push(
-                Decoration.node(span.blockFrom, span.blockTo, { class: 'donote-wikilink-block' }),
-              );
-              decos.push(Decoration.inline(span.from, span.nameFrom, { class: 'donote-wikilink-bracket' }));
-              decos.push(Decoration.inline(span.nameTo, span.to, { class: 'donote-wikilink-bracket' }));
-              decos.push(Decoration.inline(span.nameFrom, span.nameTo, { class: cls }));
+              // 独占一段与句内统一：同一款无框链接，编辑态保留原方括号便于直接改
+              decos.push(Decoration.inline(span.from, span.to, { class: cls }));
             }
 
             // DecorationSet.create 要求按位置有序

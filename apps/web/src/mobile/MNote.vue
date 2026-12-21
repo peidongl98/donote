@@ -228,7 +228,17 @@ async function load(keepPlaceholder = false): Promise<void> {
 }
 
 async function openWikilink(name: string): Promise<void> {
-  const target = lookupTitle(titleIndex.value, name);
+  let target = lookupTitle(titleIndex.value, name);
+  if (!target) {
+    // 索引可能尚未加载完/已过期：点红色链接时先强制取一次最新标题索引，避免把已存在的笔记误建成空白副本
+    try {
+      const fresh = await notesApi.titleIndex();
+      titleIndex.value = fresh;
+      target = lookupTitle(fresh, name);
+    } catch {
+      /* 取不到索引才按缺失处理 */
+    }
+  }
   if (target) {
     await router.push(`/m/note/${target}`);
     return;
@@ -850,9 +860,4 @@ onUnmounted(() => {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-/* 页面块整行可点：触摸目标够高 */
-.sheet :deep(.md a.md-wikilink.is-block) {
-  min-height: 44px;
-  padding: 10px 12px;
-}
 </style>
