@@ -13,6 +13,7 @@
  * （`uniqueRel`），这里再补一套只会出现两个口径。
  */
 import { foldersApi, notesApi } from '@/storage/notes';
+import { sanitizeTitle } from '@/utils/note-title';
 
 export interface ImportItem {
   /** 相对路径，`/` 分隔，例如 `课程/第一课.md` */
@@ -27,6 +28,10 @@ export interface ImportResult {
   folders: number;
   /** 跳过的文件（不是 .md） */
   skipped: string[];
+  /** 因同名已存在而跳过的标题（默认策略：索引里找到就不新增） */
+  duplicateTitles: string[];
+  /** 同批重名 / 标题归一后被系统改名的笔记（原名 → 实际落盘标题） */
+  renamed: Array<{ from: string; to: string }>;
   /** 导入成某篇笔记的子笔记后，那篇笔记（可能已静默升级）的最终 id */
   parentId?: string;
   /** 父笔记这次是否从单文件静默升级成了页面目录（调用方要同步当前路由） */
@@ -120,9 +125,19 @@ export async function importItems(
   const folderIds = new Map<string, string | null>([['', baseFolderId]]);
   const pending = items.filter((item) => MARKDOWN.test(item.rel));
   const skipped = items.filter((item) => !MARKDOWN.test(item.rel)).map((item) => item.rel);
+  const duplicateTitles: string[] = [];
+  const renamed: Array<{ from: string; to: string }> = [];
   let folders = 0;
   let notes = 0;
   let done = 0;
+
+  // 一次性同步最新标题索引（权威）：已有同名跳过，绝不静默新建同名副本；取不到索引则整批中止
+  let existingTitles: Set<string>;
+  try {
+    existingTitles = new Set(Object.keys(await notesApi.titleIndex()));
+  } catch {
+    throw new Error('无法确认现有笔记索引，本次未导入，请稍后重试');
+  }
 
   /**
    * 拖到某篇笔记下 / 笔记详情页：每篇 .md 变成那篇笔记的子笔记。这一路**不建中间目录** ——
@@ -135,17 +150,23 @@ export async function importItems(
     for (const item of pending) {
       const file = item.rel.split('/').pop() as string;
       const { title, body } = splitFrontmatter(await item.read());
-      const res = await notesApi.createChild(parentId, {
-        title: title ?? file.replace(MARKDOWN, ''),
-        content: body,
-      });
+      const wanted = sanitizeTitle(title ?? file.replace(MARKDOWN, ''));
+      if (existingTitles.has(wanted)) {
+        duplicateTitles.push(wanted);
+        done += 1;
+        onProgress?.(done, pending.length);
+        continue;
+      }
+      const res = await notesApi.createChild(parentId, { title: wanted, content: body });
       if (res.parent.upgraded) upgraded = true;
       parentId = res.parent.id;
+      if (res.note.title !== wanted) renamed.push({ from: wanted, to: res.note.title });
+      existingTitles.add(res.note.title);
       notes += 1;
       done += 1;
       onProgress?.(done, pending.length);
     }
-    return { notes, folders, skipped, parentId, upgraded };
+    return { notes, folders, skipped, duplicateTitles, renamed, parentId, upgraded };
   }
 
   const ensureFolder = async (rel: string): Promise<string | null> => {
@@ -163,18 +184,24 @@ export async function importItems(
   for (const item of pending) {
     const parts = item.rel.split('/');
     const file = parts.pop() as string;
+    const { title, body } = splitFrontmatter(await item.read());
+    const wanted = sanitizeTitle(title ?? file.replace(MARKDOWN, ''));
+    // 索引里已经有同名笔记：跳过；不建空目录、不新建副本
+    if (existingTitles.has(wanted)) {
+      duplicateTitles.push(wanted);
+      done += 1;
+      onProgress?.(done, pending.length);
+      continue;
+    }
     // 没有目录层时落到 baseFolderId（侧栏「在此导入」指定的那一层），不是根目录
     const folder = parts.length ? await ensureFolder(parts.join('/')) : baseFolderId;
-    const { title, body } = splitFrontmatter(await item.read());
-    await notesApi.create({
-      title: title ?? file.replace(MARKDOWN, ''),
-      content: body,
-      folder_id: folder,
-    });
+    const res = await notesApi.create({ title: wanted, content: body, folder_id: folder });
+    if (res.note.title !== wanted) renamed.push({ from: wanted, to: res.note.title });
+    existingTitles.add(res.note.title);
     notes += 1;
     done += 1;
     onProgress?.(done, pending.length);
   }
 
-  return { notes, folders, skipped };
+  return { notes, folders, skipped, duplicateTitles, renamed };
 }

@@ -315,7 +315,7 @@ async function loadTitleIndex(): Promise<void> {
   try {
     titleIndex.value = await notesApi.titleIndex();
   } catch {
-    titleIndex.value = {};
+    /* 失败时保留上一次索引；不能清空成 {} 让全部双链看起来都缺失 */
   }
 }
 
@@ -349,22 +349,34 @@ async function loadBacklinks(): Promise<void> {
  * 两个入口共用：补全菜单里的「创建『X』」、点开一条红色的 `[[…]]`。
  * 新笔记建在**这篇所在的目录**，跟它摆在一起，而不是丢到根上。
  */
+const pendingWikilink = ref('');
+const wikilinkBusy = ref(false);
+
 async function ensureNote(name: string): Promise<string | null> {
   let existing = lookupTitle(titleIndex.value, name);
   if (!existing) {
-    // 先刷新标题索引再判定缺失：避免索引没加载完时把已存在的笔记误建成空白副本
+    // 先同步最新索引；取不到就明确失败，不能把「无法确认」当成不存在去新建
+    let fresh: Record<string, string>;
     try {
-      await loadTitleIndex();
-      existing = lookupTitle(titleIndex.value, name);
+      fresh = await notesApi.titleIndex();
+      titleIndex.value = fresh;
     } catch {
-      /* 取不到索引才按缺失处理 */
+      ui.toast('无法确认笔记是否存在，请稍后重试', 2400);
+      return null;
     }
+    existing = lookupTitle(fresh, name);
     if (existing) return existing;
+  } else {
+    return existing;
   }
   const dir = containerDirOf(decodeId(noteId.value));
   try {
     const res = await notesApi.create({ title: name, folder_id: dir ? encodeId(dir) : null });
-    await loadTitleIndex(); // 立刻重建索引，让正文里那条链接当场变蓝
+    try {
+      titleIndex.value = await notesApi.titleIndex();
+    } catch {
+      titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
+    }
     ui.toast(`已创建「${res.note.title}」`);
     return res.note.id;
   } catch {
@@ -375,8 +387,39 @@ async function ensureNote(name: string): Promise<string | null> {
 
 async function openWikilink(name: string): Promise<void> {
   // 换笔记时落盘由路由 watcher 负责（这里不重复一次）
-  const id = lookupTitle(titleIndex.value, name) ?? (await ensureNote(name));
-  if (id) await router.push(`/notes/${id}`);
+  const local = lookupTitle(titleIndex.value, name);
+  if (local) {
+    await router.push(`/notes/${local}`);
+    return;
+  }
+  let fresh: Record<string, string>;
+  try {
+    fresh = await notesApi.titleIndex();
+    titleIndex.value = fresh;
+  } catch {
+    ui.toast('无法确认笔记是否存在，请稍后重试', 2400);
+    return;
+  }
+  const id = lookupTitle(fresh, name);
+  if (id) {
+    await router.push(`/notes/${id}`);
+    return;
+  }
+  // 真缺失：单击只弹确认，确认后才在当前笔记所在目录新建
+  pendingWikilink.value = name;
+}
+
+async function createPendingWikilink(): Promise<void> {
+  if (wikilinkBusy.value || !pendingWikilink.value) return;
+  wikilinkBusy.value = true;
+  const name = pendingWikilink.value;
+  try {
+    const id = await ensureNote(name);
+    pendingWikilink.value = '';
+    if (id) await router.push(`/notes/${id}`);
+  } finally {
+    wikilinkBusy.value = false;
+  }
 }
 
 const statusText = computed(() => {
@@ -1442,6 +1485,17 @@ onBeforeUnmount(() => {
     </AppDialog>
 
     <!-- 插入图片：走系统文件对话框，图片存进这篇笔记自己的附件目录 -->
+    <AppDialog
+      :open="!!pendingWikilink"
+      :title="`未找到「${pendingWikilink}」`"
+      confirm-label="新建笔记"
+      :busy="wikilinkBusy"
+      @close="pendingWikilink = ''"
+      @confirm="createPendingWikilink"
+    >
+      <p class="tip">现有笔记中没有这个标题。将在当前笔记所在目录新建「{{ pendingWikilink }}」。</p>
+    </AppDialog>
+
     <AppDialog
       :open="deleteOpen"
       title="删除这篇笔记？"

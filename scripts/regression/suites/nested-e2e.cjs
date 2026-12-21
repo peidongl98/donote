@@ -592,9 +592,18 @@ function check(name, ok, detail = '') {
     await page.screenshot({ path: path.join(SHOTS, '05-missing-link.png') });
 
     await ghost.first().click();
+    await page.waitForSelector('[role="dialog"]', { timeout: 6000 });
+    const confirmText = await page.locator('[role="dialog"]').innerText();
+    const existsBeforeConfirm = (await davText(`${PARENT}/${GHOST}.md`)) !== null;
+    check(
+      '导航 4 点红色链接先确认（未确认不新建）',
+      confirmText.includes(`未找到「${GHOST}」`) && !existsBeforeConfirm,
+      confirmText.replace(/\s+/g, ' ').slice(0, 80),
+    );
+    await page.locator('[role="dialog"]').getByRole('button', { name: '新建笔记' }).click();
     await page.waitForTimeout(2000);
     check(
-      '导航 4 点红色链接 → 把目标建出来并跳过去',
+      '导航 4 确认后新建目标并跳过去（落在当前笔记目录）',
       (await page.locator('input.title-input').inputValue()) === GHOST &&
         // 落点 = 当前笔记所在的目录（这里是父页面自己的目录），不是根
         (await davText(`${PARENT}/${GHOST}.md`)) !== null,

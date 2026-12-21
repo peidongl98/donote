@@ -67,19 +67,30 @@ async function run(items: ImportItem[], point: DropPoint | null): Promise<void> 
         await router.replace(`/notes/${result.parentId}`);
       }
     }
+    const extras: string[] = [];
+    if (result.duplicateTitles.length) {
+      const names = result.duplicateTitles.slice(0, 3).join('、');
+      extras.push(`跳过同名 ${result.duplicateTitles.length} 篇（${names}${result.duplicateTitles.length > 3 ? ' 等' : ''}）`);
+    }
+    if (result.renamed.length) {
+      const sample = result.renamed.slice(0, 2).map((r) => `「${r.from}」→「${r.to}」`).join('、');
+      extras.push(`重名改名 ${result.renamed.length} 篇（${sample}）`);
+    }
+    const suffix = extras.length ? `；${extras.join('；')}` : '';
+    const dur = extras.length ? 6000 : 3200;
     if (point) {
       ui.toast(
         point.noteId
-          ? `已导入 ${result.notes} 篇子笔记到「${point.label}」`
-          : `已导入 ${result.notes} 篇到${point.folderId ? `「${point.label}」` : '未归类'}`,
-        3200,
+          ? `已导入 ${result.notes} 篇子笔记到「${point.label}」${suffix}`
+          : `已导入 ${result.notes} 篇到${point.folderId ? `「${point.label}」` : '未归类'}${suffix}`,
+        dur,
       );
     } else {
       ui.toast(
         routeNoteId.value
-          ? `已导入 ${result.notes} 篇子笔记`
-          : `已导入 ${result.notes} 篇笔记${result.folders ? `、${result.folders} 个文件夹` : ''}`,
-        3200,
+          ? `已导入 ${result.notes} 篇子笔记${suffix}`
+          : `已导入 ${result.notes} 篇笔记${result.folders ? `、${result.folders} 个文件夹` : ''}${suffix}`,
+        dur,
       );
     }
   } catch (err) {

@@ -31,10 +31,24 @@ async function run(items: Awaited<ReturnType<typeof itemsFromPaths>>, baseFolder
       baseFolderId,
       onProgress: (done, total) => ui.toast(`导入中 ${done}/${total}`),
     });
+    const brief = (list: string[]): string =>
+      list.slice(0, 3).join('、') + (list.length > 3 ? ` 等 ${list.length} 篇` : '');
+    const extras: string[] = [];
+    if (result.duplicateTitles.length) {
+      extras.push(`跳过同名 ${result.duplicateTitles.length} 篇（${brief(result.duplicateTitles)}）`);
+    }
+    if (result.renamed.length) {
+      const sample = result.renamed
+        .slice(0, 2)
+        .map((r) => `「${r.from}」→「${r.to}」`)
+        .join('、');
+      extras.push(`同批重名改名 ${result.renamed.length} 篇（${sample}${result.renamed.length > 2 ? ' 等' : ''}）`);
+    }
+    if (result.skipped.length) extras.push(`跳过 ${result.skipped.length} 个非 .md 文件`);
     ui.toast(
       `已导入 ${result.notes} 篇笔记${result.folders ? `、${result.folders} 个文件夹` : ''}` +
-        (result.skipped.length ? `，跳过 ${result.skipped.length} 个非 .md 文件` : ''),
-      3200,
+        (extras.length ? `；${extras.join('；')}` : ''),
+      extras.length ? 6500 : 3200,
     );
     return result;
   } catch (err) {

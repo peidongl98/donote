@@ -11,7 +11,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { DavError, decodeId, notesApi } from '@/storage/notes';
+import { DavError, decodeId, encodeId, notesApi } from '@/storage/notes';
 import { lookupTitle } from '@/utils/note-title';
 import { createLatest } from '@/utils/latest';
 import { useUiStore } from '@/stores/ui';
@@ -183,7 +183,7 @@ async function loadIndex(): Promise<void> {
     const index = await notesApi.titleIndex();
     if (indexLatest.isLatest(token)) titleIndex.value = index;
   } catch {
-    if (indexLatest.isLatest(token)) titleIndex.value = {};
+    /* 失败时保留上一次索引，不能把全部链接误判成红色缺失 */
   }
 }
 
@@ -558,24 +558,45 @@ async function onMore(key: string): Promise<void> {
 
 /* ------------------------------ 笔记链接 ------------------------------ */
 
+function siblingDir(rel: string): string {
+  if (/\/index\.md$/i.test(rel)) return rel.replace(/\/index\.md$/i, '');
+  const at = rel.lastIndexOf('/');
+  return at >= 0 ? rel.slice(0, at) : '';
+}
+
+const pendingWikilink = ref('');
+const pendingWikilinkItems: SheetItem[] = [{ key: 'create', label: '新建笔记' }];
+
 async function openWikilink(name: string): Promise<void> {
   let target = lookupTitle(titleIndex.value, name);
-  if (!target) {
-    // 先刷新一次标题索引再判定缺失，避免把已存在的笔记误建成根目录空白副本
-    try {
-      const fresh = await notesApi.titleIndex();
-      titleIndex.value = fresh;
-      target = lookupTitle(fresh, name);
-    } catch {
-      /* 取不到索引才按缺失处理 */
-    }
-  }
   if (target) {
     await router.push(`/m/edit/${target}`);
     return;
   }
+  let fresh: Record<string, string>;
   try {
-    const res = await notesApi.create({ title: name });
+    fresh = await notesApi.titleIndex();
+    titleIndex.value = fresh;
+  } catch {
+    ui.toast('无法确认笔记是否存在，请稍后重试', 2400);
+    return;
+  }
+  target = lookupTitle(fresh, name);
+  if (target) {
+    await router.push(`/m/edit/${target}`);
+    return;
+  }
+  pendingWikilink.value = name;
+}
+
+async function onPendingWikilink(key: string): Promise<void> {
+  if (key !== 'create') return;
+  const name = pendingWikilink.value;
+  pendingWikilink.value = '';
+  if (!name) return;
+  try {
+    const dir = siblingDir(decodeId(noteId.value));
+    const res = await notesApi.create({ title: name, folder_id: dir ? encodeId(dir) : null });
     titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
     await router.push(`/m/edit/${res.note.id}`);
   } catch {
@@ -589,7 +610,8 @@ async function createNote(name: string): Promise<void> {
     const fresh = await notesApi.titleIndex();
     titleIndex.value = fresh;
     if (lookupTitle(fresh, name)) return;
-    const res = await notesApi.create({ title: name });
+    const dir = siblingDir(decodeId(noteId.value));
+    const res = await notesApi.create({ title: name, folder_id: dir ? encodeId(dir) : null });
     titleIndex.value = { ...titleIndex.value, [res.note.title]: res.note.id };
   } catch {
     /* 建不出来时正文里的 [[…]] 仍然有效，下次能再点 */
@@ -838,6 +860,10 @@ async function back(): Promise<void> {
 
 /** 系统返回 / 边缘侧滑：先关弹层（分享 / 更多），没有弹层才落盘并退出编辑页 */
 function onSystemBack(): void {
+  if (pendingWikilink.value) {
+    pendingWikilink.value = '';
+    return;
+  }
   if (lightboxOpen.value) {
     lightboxOpen.value = false;
     return;
@@ -881,6 +907,7 @@ watch(
     activeConflict.value = null;
     lightboxOpen.value = false;
     stopRestoreScroll();
+    pendingWikilink.value = '';
     externalPending.value = false;
     mergeHintShown = false;
     if (externalTimer) {
@@ -1070,6 +1097,14 @@ onBeforeUnmount(() => {
     </div>
 
     <MSheet :open="more" title="更多" :items="moreItems" @pick="onMore" @close="more = false" />
+    <MSheet
+      :open="!!pendingWikilink"
+      :title="`未找到「${pendingWikilink}」`"
+      note="标题索引里没有这篇笔记。要在当前笔记所在目录新建吗？"
+      :items="pendingWikilinkItems"
+      @pick="onPendingWikilink"
+      @close="pendingWikilink = ''"
+    />
     <MSharePanel
       :open="shareOpen"
       :note-id="noteId"

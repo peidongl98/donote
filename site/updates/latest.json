@@ -1,11 +1,11 @@
 {
-  "version": "0.4.33",
-  "notes": "双链显示统一 + 修复误建空白笔记\n\n- 桌面/移动双链统一：阅读时 `[[标题]]` 显示为蓝色文字链接（无方括号、无底色框、无图标，独占一段与句内完全一致）；编辑时（桌面与移动）显示蓝色下划线 `[[标题]]`，不再有蓝色圆角底框和独段图标块；缺失目标仍为红色点状下划线。\n- 修复 Wikilink 误建空白副本：标题索引尚未加载完或过期时点击双链会被当成缺失并新建空白笔记；现在桌面/移动点击缺失双链前先刷新一次标题索引，存在就跳转，确认缺失才创建。\n- 数据修复：已把因此误生的根目录空白 `CUI6102 理论体系笔记.md`（正文为空）移入回收站 `.trash`，原 `CUI6102/CUI6102 理论体系笔记/index.md`（3868 字节）完好；刷新/重开应用后可正常打开。",
-  "pub_date": "2026-12-21T14:36:42Z",
+  "version": "0.4.34",
+  "notes": "修复双链误建空白笔记 + 导入同名透明处理\n\n- 点双链先强制同步最新标题索引：找到直接跳转；取不到索引时明确报「无法确认」并中止，不把无法确认当作缺失去新建；索引未就绪时链接显示中性色，不再误标红。\n- 目标确认不存在时，单击不再自动创建：桌面弹确认框、移动端弹底部确认抽屉「未找到『X』…要在当前笔记所在目录新建吗？」，确认后才创建并跳转；新建位置改为当前笔记所在目录（不再丢到根目录）。\n- 导入：开始前同步一次标题索引；已有同名（含同一批里重复标题）默认跳过并保留原笔记，不静默生成同名副本；完成提示列出跳过数量、标题样例，以及重名改名记录。\n- 双链统一样式保持：阅读为无框蓝色文字链接，编辑为蓝色下划线 `[[标题]]`。",
+  "pub_date": "2026-12-21T16:37:07Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NG1PMlBYbUZFbHJJa3JKeHAvdmxZeFBla2F6WjR2UUErdHNqV3Qvcko2UlQyMElTMFdiU2NiZ1M2c1AzNXQrWm1zaFpmNlVhcHZBV1A3UHhrNHZGbkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODYzODAyCWZpbGU6RG9Ob3RlXzAuNC4zM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjMzCk1McWJPWmQrTENaSVRXRmQyL0s4Nm93bnN3MmwxdGorSy9Cc1lBVlp3NndNVzRTblNGYTl6UFhZY0UwVHVKTVd4eVBwT1NwN0p5TDljT29CVENUMUJnPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.33-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHY1KzB2VzNOY3RVOXA3V2owZ0VOZXBwemQyajFncytHTVVlWE5pSWkrK2ZCNk9nbnozL3FjMXJNY3MvazkydElOS01SL09mNksyZk9lak9RakJSbXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODcxMDI2CWZpbGU6RG9Ob3RlXzAuNC4zNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM0CnRmanc1SG14WlNoSXJxMlI2MDNDeTNaSTV5VmhlT1IzTm0zR0dDZVFvVldTeXpOSVBwYmQweVhSbk9vazB4TCs4dWY5cTRia0t2ZGVNalRPcUk0QkF3PT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.34-win-x64.exe"
     }
   }
 }

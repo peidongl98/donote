@@ -9,6 +9,8 @@ const props = defineProps<{
   empty?: string;
   /** 笔记名 → 笔记 id：决定 `[[…]]` 是蓝色可点还是红色缺失 */
   titleIndex?: Record<string, string>;
+  /** 标题索引是否已就绪：未就绪时链接显示中性「检查中」而不是红色缺失，避免误判 */
+  indexReady?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -63,7 +65,11 @@ md.inline.ruler.before('escape', 'wikilink', (state, silent) => {
 md.renderer.rules.wikilink = (tokens, idx) => {
   const token = tokens[idx];
   const name = token.content;
-  const cls = existsNow(name) ? 'md-wikilink' : 'md-wikilink is-missing';
+  const cls = !props.indexReady
+    ? 'md-wikilink is-checking'
+    : existsNow(name)
+      ? 'md-wikilink'
+      : 'md-wikilink is-missing';
   const esc = md.utils.escapeHtml(name);
   // 统一为蓝色文字链接：独占一段与句内一致，不显示方括号/底色/图标
   return `<a class="${cls}" href="#" data-wikilink="${esc}" role="link">${esc}</a>`;
@@ -167,6 +173,12 @@ const html = computed(() => {
 
 .md :deep(a.md-wikilink:hover) {
   text-decoration-color: var(--accent);
+}
+
+./* 标题索引尚未就绪：中性色，不显示为缺失（也不应触发新建） */
+.md :deep(a.md-wikilink.is-checking) {
+  color: var(--text-2);
+  text-decoration-color: color-mix(in srgb, var(--text-2) 35%, transparent);
 }
 
 .md :deep(a.md-wikilink.is-missing) {

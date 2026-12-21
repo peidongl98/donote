@@ -49,11 +49,11 @@ async function pick(kind: 'files' | 'folder'): Promise<void> {
     <div class="choices">
       <button type="button" class="choice" :disabled="busy" @click="pick('files')">
         <strong>Markdown 文件</strong>
-        <span>可多选，每个 .md 成为一篇笔记；重名自动加后缀</span>
+        <span>可多选，每个 .md 成为一篇笔记；索引里已有同名（含同批重复）跳过并报告</span>
       </button>
       <button type="button" class="choice" :disabled="busy" @click="pick('folder')">
         <strong>文件夹</strong>
-        <span>递归导入里面的 .md，子目录结构照原样建出来</span>
+        <span>递归导入里面的 .md，子目录结构照原样建；已有同名跳过</span>
       </button>
     </div>
   </AppDialog>
