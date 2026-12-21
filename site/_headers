@@ -8,3 +8,10 @@
 
 /updates/*.zip
   Cache-Control: public, max-age=31536000, immutable
+
+# AI 维护手册与提示词：手动更新，不用长缓存；Markdown 直接下载
+/ai/*
+  Cache-Control: public, max-age=300
+/ai/*.md
+  Content-Type: text/markdown; charset=utf-8
+  Content-Disposition: attachment

@@ -136,6 +136,16 @@
   /* 平台之间一条细线，避免三个按钮排下来像是同一个包的不同版本 */
   .dl-split { height: 1px; background: var(--border); margin: 22px 0 0; }
 
+  /* AI 维护手册下载：独立区块，和平台安装包分开 */
+  .ai { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--border); }
+  .ai-title { display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 620; }
+  .ai-title .badge { font-size: 11px; padding: 3px 8px; }
+  .ai-desc { margin: 6px 0 12px; font-size: 13px; line-height: 1.65; color: var(--text-2); }
+  .ai .other { margin-top: 0; }
+  .ai-hint { margin: 9px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-2); text-align: center; }
+  .ai-hint a { color: var(--accent); text-decoration: none; }
+  .ai-hint a:hover { text-decoration: underline; }
+
   .other { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
   .other a {
     flex: 1 1 0; min-width: 150px;
@@ -224,6 +234,23 @@
           <span id="apk-label">Android 版 · 安装包准备中</span>
         </a>
         <p class="meta" id="apk-meta">适用于绝大多数安卓手机（arm64），下载后直接安装</p>
+      </div>
+
+      <div class="ai">
+        <div class="ai-title">
+          <span>给 AI 用的笔记库维护手册</span>
+          <span class="badge">Markdown</span>
+        </div>
+        <p class="ai-desc">
+          把操作手册和提示词交给你的 AI（ChatGPT、Claude、Gemini、WorkBuddy 等），它就能按 DoNote 的格式写笔记、整理目录，并通过 WebDAV 从你的网盘同步与上传。
+        </p>
+        <div class="other">
+          <a href="/ai/DoNote-AI-Kit.zip" download="DoNote-AI-Kit.zip">下载 AI 操作包（ZIP）</a>
+          <a href="/ai/DoNote-AI-Manual.md" download="DoNote-AI-Manual.md">下载操作手册（MD）</a>
+        </div>
+        <p class="ai-hint">
+          压缩包含《DoNote-AI-Manual.md》操作手册 +《DoNote-AI-Prompt.md》提示词 · <a href="/ai/DoNote-AI-Prompt.md" download="DoNote-AI-Prompt.md">单独下载提示词（MD）</a>
+        </p>
       </div>
 
       <div class="other">
