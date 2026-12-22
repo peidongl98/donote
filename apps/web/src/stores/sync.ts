@@ -98,6 +98,7 @@ export const useSyncStore = defineStore('sync', () => {
         const result = await notesApi.list({ limit: 100_000 });
         return result.items.map((item) => decodeId(item.id));
       },
+      backfillId: () => notesApi.backfillOneNoteId(),
       onConflict(path, localMtime, remoteMtime) {
         if (!conflicts.value.some((item) => item.path === path)) {
           conflicts.value = [...conflicts.value, { path, localMtime, remoteMtime }];

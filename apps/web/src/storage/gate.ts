@@ -31,10 +31,19 @@ export const RESERVE_TOKENS = 8;
 /** 桶里的票数；空闲时补满 */
 let tokens = BURST_TOKENS;
 let lastRefill = 0;
-/** 队列链：每个请求接在上一个之后，保证同一时刻只有一个在途 */
-let chain: Promise<unknown> = Promise.resolve();
-/** 窗口内的放行时刻，用于「最近 30 分钟已用多少」（只留窗口内的） */
+/** 窗口内的放行时刻（只留最近 30 分钟） */
 const recent: number[] = [];
+/** 双优先级 FIFO 队列：交互请求永远先于后台校验/预拉取；同一级内保持先来后到 */
+type Priority = 'user' | 'background';
+interface Job {
+  gapMs: number;
+  task: () => Promise<unknown>;
+  priority: Priority;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+}
+const queues: Record<Priority, Job[]> = { user: [], background: [] };
+let pumping = false;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -45,12 +54,6 @@ function prune(): void {
   while (recent.length && recent[0] < edge) recent.shift();
 }
 
-/**
- * 取一张票；取不到就返回要等多久（毫秒）。
- *
- * 等完之后票正好补够 1 张、并且已经用掉，所以把 lastRefill 推到「等待结束那一刻」、
- * 票数归零 —— 于是桶空之后就是精确的「一个 3.2 秒一个」，不会越等越偏。
- */
 function takeToken(gapMs: number): number {
   const now = Date.now();
   if (now > lastRefill) {
@@ -67,30 +70,53 @@ function takeToken(gapMs: number): number {
   return wait;
 }
 
+function nextJob(): Job | null {
+  // 交互优先：用户请求永远插到后台之前；后台任务在余票 <= 保底时继续等
+  if (queues.user.length) return queues.user.shift() as Job;
+  if (queues.background.length && canUseBackgroundToken()) return queues.background.shift() as Job;
+  return null;
+}
+
+async function pump(): Promise<void> {
+  if (pumping) return;
+  pumping = true;
+  try {
+    for (;;) {
+      const job = nextJob();
+      if (!job) break;
+      if (job.gapMs > 0) {
+        const wait = takeToken(job.gapMs);
+        if (wait > 0) await sleep(wait);
+      }
+      recent.push(Date.now());
+      prune();
+      try {
+        const out = await job.task();
+        job.resolve(out);
+      } catch (error) {
+        job.reject(error);
+      }
+    }
+  } finally {
+    pumping = false;
+    // 等待期间可能又来了新任务（或票补够了）
+    if (nextJob()) void pump();
+  }
+}
+
 /**
  * 取票执行一次请求。gapMs 为 0 时只保证并发 1、不取票。
- * 前一个请求失败不应影响后面的请求 —— 链上挂了 catch，单独返回原始的 run 给调用方。
+ * priority='background' 的任务只能使用保底票之外的余额，且永远让位于交互请求。
  */
-export function throughGate<T>(gapMs: number, task: () => Promise<T>): Promise<T> {
-  const run = chain.then(async () => {
-    if (gapMs > 0) {
-      const wait = takeToken(gapMs);
-      if (wait > 0) await sleep(wait);
-    }
-    recent.push(Date.now());
-    prune();
-    return task();
+export function throughGate<T>(gapMs: number, task: () => Promise<T>, priority: Priority = 'user'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    queues[priority].push({ gapMs, task, priority, resolve: (v) => resolve(v as T), reject });
+    void pump();
   });
-  chain = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
 }
 
 /**
  * 后台任务（目录校验 / 预拉取 / 补推）能否再花一张票：只允许用掉保底之外的余量。
- * 不修改桶状态，只做只读估算；正在等待补票（lastRefill 在未来）时必然为 false。
  */
 export function canUseBackgroundToken(): boolean {
   const now = Date.now();

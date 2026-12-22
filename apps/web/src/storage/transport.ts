@@ -92,6 +92,11 @@ function retryAfterOf(res: Response): number {
 const inflightReads = new Map<string, Promise<Response>>();
 
 async function sendOnce(url: string, init: RequestInit): Promise<Response> {
+  const rawHeaders = init.headers;
+  let priority: 'user' | 'background' = 'user';
+  if (rawHeaders && typeof rawHeaders === 'object' && !(rawHeaders instanceof Headers) && !Array.isArray(rawHeaders)) {
+    if ((rawHeaders as Record<string, string>)['X-DoNote-Priority'] === 'background') priority = 'background';
+  }
   if (inBackoff()) {
     const minutes = Math.max(1, Math.ceil((backoffUntil() - Date.now()) / 60_000));
     throw new StorageError(
@@ -100,7 +105,7 @@ async function sendOnce(url: string, init: RequestInit): Promise<Response> {
       503,
     );
   }
-  const res = await throughGate(MIN_GAP_MS, () => impl(url, init));
+  const res = await throughGate(MIN_GAP_MS, () => impl(url, init), priority);
   if (res.status === 503 || res.status === 429) hitRateLimit(retryAfterOf(res));
   else clearBackoff();
   return res;

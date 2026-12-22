@@ -56,7 +56,11 @@ export interface SyncStatus {
 }
 
 interface CacheExtras {
+  titleIndexSnapshot?: () => Promise<{ at: number; titles: Record<string, string> }>;
+  saveTitleIndexSnapshot?: (titles: Record<string, string>) => Promise<void>;
   noteUuidMap?: () => Record<string, string>;
+  noteIdOfPath?: (rel: string) => string | undefined;
+  noteRows?: () => Readonly<Record<string, { cached: boolean; idInFile?: boolean; dirty: boolean }>>;
   conflictSnapshots?: (noteRel?: string) => Promise<StoredConflictSnapshot[]>;
   conflictSnapshot?: (id: string) => Promise<StoredConflictSnapshot | null>;
   removeConflictSnapshot?: (id: string) => Promise<boolean>;
@@ -1802,15 +1806,54 @@ export const notesApi = {
    * 笔记名 → 笔记 id。`[[wiki]]` 链接的补全与解析都用它。
    * 从同一次目录遍历里算，不额外发请求；同名多篇时取**路径最浅**的那一篇（最靠外的）。
    */
+  /**
+   * 空闲回填一篇旧笔记的稳定 UUID 到文件：
+   * 优先挑还没落盘缓存正文的笔记（文件里是否已有 id 未知）；读到后若缺 id，get() 会把索引里的
+   * noteId 写进 frontmatter。每轮只做 1 篇，受后台余票保护。
+   */
+  async backfillOneNoteId(): Promise<boolean> {
+    const extras = cacheExtras() as CacheExtras | null;
+    const rows = extras?.noteRows?.();
+    if (!rows) return false;
+    const hit = Object.entries(rows).find(
+      ([rel, row]) =>
+        rel.toLowerCase().endsWith('.md') &&
+        !rel.startsWith('.') &&
+        !rel.startsWith('\\') &&
+        !row.cached &&
+        !row.dirty,
+    );
+    if (!hit) return false;
+    try {
+      await notesApi.get(publicId(hit[0]));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   async titleIndex(): Promise<Record<string, string>> {
+    const extras = cacheExtras() as CacheExtras | null;
+    const uuids = knownUuids();
+    const TTL = 5 * 60_000;
+    // 独立持久化的标题索引：5 分钟内直接复用，不必重启后重走全树；写/改名/搬家会把它作废
+    const snap = await extras?.titleIndexSnapshot?.();
+    if (snap && snap.at && Date.now() - snap.at < TTL && Object.keys(snap.titles).length) {
+      const out: Record<string, string> = {};
+      for (const [title, rel] of Object.entries(snap.titles)) out[title] = publicId(rel, uuids);
+      return out;
+    }
     const rows = entryTitles(await tree())
       .filter((row) => !isRemoving(row.rel))
       .sort((a, b) => a.rel.split('/').length - b.rel.split('/').length);
-    const uuids = knownUuids();
     const out: Record<string, string> = {};
+    const titles: Record<string, string> = {};
     for (const row of rows) {
-      if (!(row.title in out)) out[row.title] = publicId(row.rel, uuids);
+      if (row.title in titles) continue;
+      titles[row.title] = row.rel;
+      out[row.title] = publicId(row.rel, uuids);
     }
+    void extras?.saveTitleIndexSnapshot?.(titles);
     return out;
   },
 
@@ -1848,7 +1891,7 @@ export const notesApi = {
      */
     const parsed = parseNote(raw, inTrash ? baseName(rel) : titleOf(rel), Date.now());
     const title = inTrash ? parsed.title : titleOf(rel);
-    const noteId = parsed.id ?? newNoteId();
+    const noteId = parsed.id ?? (cacheExtras() as CacheExtras | null)?.noteIdOfPath?.(rel) ?? newNoteId();
     /*
      * 旧笔记没有隐藏 id：打开时补一个写回去（只补一次，保留原有 created / updated）。
      * 写不回去（断网 / 只读）也不影响这次阅读，下次打开再补。

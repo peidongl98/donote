@@ -106,6 +106,8 @@ export interface ListOptions {
    * 纯粹拿来显示的列表一律不传，走本地优先。
    */
   fresh?: boolean;
+  /** 后台目录校验用：请求排到交互请求之后，只能用保底之外的令牌 */
+  background?: boolean;
 }
 
 export type BatchOperation =

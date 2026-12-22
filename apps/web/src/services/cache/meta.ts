@@ -59,6 +59,8 @@ export interface NoteRow {
    * 旧索引没有这一项；没有 uuid 时界面/缓存仍以路径 id 兜底。
    */
   noteId?: string;
+  /** 是否已经从磁盘正文确认过 UUID（false/undefined = 仅本地临时分配，待空闲回填写入文件） */
+  idInFile?: boolean;
   /** 所在文件夹的相对路径，根目录为空串 */
   folder: string;
   mtime: number;

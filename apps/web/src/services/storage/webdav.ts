@@ -307,13 +307,14 @@ export class WebdavAdapter implements StorageAdapter {
   /* ------------------------------ 单文件 / 单目录 ------------------------------ */
 
   /** 本层实现没有缓存，options 只为满足接口 —— 每次都是真发 PROPFIND */
-  async list(path: string, _options?: ListOptions): Promise<DirEntry[]> {
+  async list(path: string, options?: ListOptions): Promise<DirEntry[]> {
     const res = await this.send(this.url(path), {
       method: 'PROPFIND',
       headers: {
         Authorization: this.auth(),
         Depth: '1',
         'Content-Type': 'application/xml; charset=utf-8',
+        ...(options?.background ? { 'X-DoNote-Priority': 'background' } : {}),
       },
       body: PROP_BODY,
     });

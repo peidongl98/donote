@@ -38,6 +38,8 @@ export interface BackgroundDeps {
   listNotes(): Promise<string[]>;
   /** 发现冲突（云端比本地新）时回调 */
   onConflict(path: string, localMtime: number, remoteMtime: number): void;
+  /** 空闲回填一篇旧笔记的稳定 UUID（每次最多 1 篇，受后台余票保护） */
+  backfillId?: () => Promise<boolean>;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -131,6 +133,8 @@ export class BackgroundWork {
         Date.now() - this.lastActivity >= IDLE_MS &&
         !inBackoff()
       ) {
+        // 旧笔记补 id 优先于预拉正文：只花余票，每轮最多 1 篇
+        if (this.deps.backfillId && (await this.deps.backfillId())) worked = true;
         pulled = await this.prefetchRound();
       }
       this.nextAllowed = Date.now() + (worked || pulled ? IDLE_MS : IDLE_EMPTY_MS);

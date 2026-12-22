@@ -21,6 +21,7 @@
  */
 import { canUseBackgroundToken } from '@/storage/gate';
 import { registerNoteIds } from '@/utils/note-id';
+import { newNoteId } from '@/storage/frontmatter';
 import type {
   BatchOperation,
   BatchResult,
@@ -159,6 +160,9 @@ export class CachedStorage implements StorageAdapter {
   /** 每个目录上次校验完成的时刻 */
   private checkedAt = new Map<string, number>();
   /** 后台校验队列（去重 + 限并发） */
+  /** 独立标题索引快照：title → rel；落盘到缓存根 title-index.json */
+  private titleSnapshotAt = 0;
+  private titleSnapshot: Record<string, string> = {};
   private queue: string[] = [];
   private queued = new Set<string>();
   private checking = 0;
@@ -192,6 +196,15 @@ export class CachedStorage implements StorageAdapter {
   ) {
     this.meta = emptyMeta(root);
     this.ready = this.hydrate().then(() => {
+      // 每篇笔记默认都要有稳定 noteId：旧缓存里没有的先在本地索引分配，等空闲回填写入文件
+      let assigned = false;
+      for (const row of Object.values(this.meta.notes)) {
+        if (!row.noteId) {
+          row.noteId = newNoteId();
+          assigned = true;
+        }
+      }
+      if (assigned) this.scheduleSave();
       this.refreshNoteIdMap();
       this.watchNetwork();
       this.watchLifecycle();
@@ -425,9 +438,13 @@ export class CachedStorage implements StorageAdapter {
       const uuid = CachedStorage.noteIdOf(text);
       if (uuid) {
         row.noteId = uuid;
+        row.idInFile = true;
         this.refreshNoteIdMap();
+      } else {
+        row.idInFile = false;
       }
       row.cached = true;
+      this.invalidateTitleSnapshot();
       this.scheduleSave();
       // 只在「从没缓存变成有缓存」时通知，列表里那篇要从浅灰变回正常色
       if (first) this.notify();
@@ -679,6 +696,48 @@ export class CachedStorage implements StorageAdapter {
       this.scheduleSave();
       this.notify();
     });
+  }
+
+  /** 某路径当前在索引里的 noteId（可能只是本地预分配、尚未写进文件） */
+  noteIdOfPath(rel: string): string | undefined {
+    return this.meta.notes[rel]?.noteId;
+  }
+
+  /** 读取独立持久化的标题索引快照（title → rel） */
+  async titleIndexSnapshot(): Promise<{ at: number; titles: Record<string, string> }> {
+    if (this.titleSnapshotAt) return { at: this.titleSnapshotAt, titles: { ...this.titleSnapshot } };
+    try {
+      const raw = await this.store.read('title-index.json');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { version?: number; root?: string; at?: number; titles?: Record<string, string> };
+        if (parsed.version === 1 && parsed.root === this.root && parsed.at && parsed.titles) {
+          this.titleSnapshotAt = parsed.at;
+          this.titleSnapshot = parsed.titles;
+          return { at: parsed.at, titles: { ...parsed.titles } };
+        }
+      }
+    } catch {
+      /* 没有快照或损坏：当作不可用 */
+    }
+    return { at: 0, titles: {} };
+  }
+
+  async saveTitleIndexSnapshot(titles: Record<string, string>): Promise<void> {
+    this.titleSnapshotAt = Date.now();
+    this.titleSnapshot = { ...titles };
+    try {
+      await this.store.write(
+        'title-index.json',
+        JSON.stringify({ version: 1, root: this.root, at: this.titleSnapshotAt, titles }),
+      );
+    } catch {
+      /* 落盘失败不影响内存索引 */
+    }
+  }
+
+  private invalidateTitleSnapshot(): void {
+    this.titleSnapshotAt = 0;
+    this.titleSnapshot = {};
   }
 
   /** 路径 → 稳定 UUID（已经读到/写过正文并拿到 frontmatter id 的笔记） */
@@ -1118,8 +1177,8 @@ export class CachedStorage implements StorageAdapter {
   }
 
   /** 真去云端列一次并写进索引 */
-  private async fetchDir(path: string): Promise<DirEntry[]> {
-    const entries = await this.inner.list(path);
+  private async fetchDir(path: string, background = false): Promise<DirEntry[]> {
+    const entries = await this.inner.list(path, background ? { background: true } : undefined);
     const changed = this.reconcile(path, entries);
     this.checkedAt.set(path, Date.now());
     this.markOnline();
@@ -1153,7 +1212,7 @@ export class CachedStorage implements StorageAdapter {
       const path = this.queue.shift() as string;
       this.checking++;
       try {
-        await this.fetchDir(path);
+        await this.fetchDir(path, true);
       } catch (error) {
         if (isOffline(error)) this.markOffline();
         // 被限流就把手上的队列清掉，别跟服务端对着干（退避档位由出网层记）
@@ -1506,6 +1565,7 @@ export class CachedStorage implements StorageAdapter {
    * 删目录时里面的东西会跟着在云端消失，索引必须一起清，否则列表会留下幽灵条目。
    */
   private async forget(path: string): Promise<void> {
+    this.invalidateTitleSnapshot();
     this.markTombstone(path);
     const prefix = `${path}/`;
     const inSubtree = (rel: string): boolean => rel === path || rel.startsWith(prefix);
@@ -1563,6 +1623,7 @@ export class CachedStorage implements StorageAdapter {
    * 否则缓存优先后列表会同时显示新旧两个位置。
    */
   private async repath(from: string, to: string): Promise<void> {
+    this.invalidateTitleSnapshot();
     this.markTombstone(from);
     this.clearTombstone(to);
     const fromPrefix = `${from}/`;

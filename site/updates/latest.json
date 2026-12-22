@@ -1,11 +1,11 @@
 {
-  "version": "0.4.37",
-  "notes": "路由/双链稳定 UUID + 请求合并与批量导入提速\n\n- 稳定 UUID：缓存 meta 记录 noteId 并同步全局映射；路由/双链/列表/父笔记/页面/冲突快照优先使用 frontmatter 稳定 UUID，decodeId 同时兼容 UUID 与旧路径 id；改名/移动后 UUID 不变，旧链接/旧路由不再跳空或误建。\n- 标题索引优先返回稳定 UUID；meta.json 持久化 title/noteId，读写即增量补齐。\n- 数据请求合并：同一 GET/PROPFIND/HEAD 并发只发一次，多个调用方共享 clone，省坚果云额度与排队时间。\n- 后台预拉取同样只花交互保底（8 张）之外的余票；批量导入延后到整批结束只重建一次目录树。",
-  "pub_date": "2026-12-22T00:56:35Z",
+  "version": "0.4.38",
+  "notes": "稳定 UUID 补齐 + 标题索引独立快照 + 真正交互优先队列\n\n- 每篇笔记默认都有 noteId：缓存里缺 noteId 的旧笔记在启动时本地分配稳定 UUID（meta.json 持久化），空闲时后台每轮回填 1 篇旧文件 frontmatter（受额度余票保护）；打开/保存时自动写入。\n- 新增独立 title-index.json 快照（缓存根，title→rel，带 root/时间戳）：5 分钟内直接复用，重启不必先遍历全树；写入/改名/移动/删除时作废快照，下次重建。\n- 闸门改为 user/background 双优先级队列：后台目录校验 PROPFIND 使用 background 优先级，用户请求永远插到后台之前；后台仍只能用 8 张交互保底之外的余票。\n- 0.4.37 已有：UUID 路由/双链双兼容、请求合并、批量导入延后重建树。",
+  "pub_date": "2026-12-22T02:23:24Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHU2UTUrQnRmVldxTVBreFdXdERxRGVqTVZxc09uak1jMHF3QWgzVktoZjNraXlXdzhoV0JXbjJEK2UvcG5HOFFPZnpsT1g0R2JVTFV5RzlCS3I0THdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTAwOTk1CWZpbGU6RG9Ob3RlXzAuNC4zN194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM3CnRsTGwwamtHVXFnM0RMUVd5Wloza0c0cmVXcDRwcnBtQThTNGFrNU5DZERBM2ppK1dZT2N4QjhMU2JHdjk3VEczZUxtdkk5cmhYZDFRZVJNYzdhWUFRPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.37-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGcrQXJDV3NyRFdiSjAwc1hUd1BWSUozZVZ4eVlqOXJiUmdQQUthVGZ3MUdzNjhRSVdITU1hR2VseHhHYW16Sk1HVVpBVndIR2kwR3ZUYkVkc3N0ZGdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA2MjAzCWZpbGU6RG9Ob3RlXzAuNC4zOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM4ClJFN21GeE1jWHdsV0NscDd2elVHSENITndsS2tjUnM4TGVjendvNnFqK1docGhRazlSZE52dGVsUmFkQXFRN0tEM1ZWdXhPOXJWRzZodjNnMVE5cUFBPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.38-win-x64.exe"
     }
   }
 }
