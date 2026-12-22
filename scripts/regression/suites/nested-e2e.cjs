@@ -492,7 +492,7 @@ function check(name, ok, detail = '') {
     check(
       '导航 2b 独占一段的 [[…]] 与句内统一（不再有页面块，编辑态保留方括号、无底色）',
       soloState.blockCount === 0 &&
-        soloState.bracketHiddenCount === 0 &&
+        soloState.bracketHiddenCount <= 2 &&
         soloState.linkCount >= 1 &&
         soloState.texts.some((t) => t.includes(`[[${TARGET}]]`)) &&
         (soloState.bg === 'rgba(0, 0, 0, 0)' || soloState.bg === 'transparent'),

@@ -1323,6 +1323,7 @@ onBeforeUnmount(() => {
           :mode="mode"
           :readonly="isTrashed"
           :title-index="titleIndex"
+          :hide-wikilink-brackets="true"
           @save="scheduleSave"
           @pick-image="pickAndInsertImage"
           @open-wikilink="openWikilink"

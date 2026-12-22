@@ -52,6 +52,8 @@ const props = withDefaults(
      * 由上层（详情页）拉好传下来，编辑器自己不碰数据层。
      */
     titleIndex?: Record<string, string>;
+    /** 桌面端默认不显示 `[[ ]]` 方括号（光标进入链接时再出现） */
+    hideWikilinkBrackets?: boolean;
   }>(),
   { readonly: false, mode: 'wysiwyg', chrome: 'full', titleIndex: () => ({}) },
 );
@@ -139,6 +141,7 @@ function report(markdown: string): void {
 const wikilink: WikilinkHandlers = {
   resolve: (name) => lookupTitle(props.titleIndex, name),
   open: (name, exists) => emit('open-wikilink', name, exists),
+  compact: () => props.hideWikilinkBrackets === true,
 };
 
 async function boot(): Promise<void> {

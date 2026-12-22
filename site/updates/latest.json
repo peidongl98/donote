@@ -1,11 +1,11 @@
 {
-  "version": "0.4.38",
-  "notes": "稳定 UUID 补齐 + 标题索引独立快照 + 真正交互优先队列\n\n- 每篇笔记默认都有 noteId：缓存里缺 noteId 的旧笔记在启动时本地分配稳定 UUID（meta.json 持久化），空闲时后台每轮回填 1 篇旧文件 frontmatter（受额度余票保护）；打开/保存时自动写入。\n- 新增独立 title-index.json 快照（缓存根，title→rel，带 root/时间戳）：5 分钟内直接复用，重启不必先遍历全树；写入/改名/移动/删除时作废快照，下次重建。\n- 闸门改为 user/background 双优先级队列：后台目录校验 PROPFIND 使用 background 优先级，用户请求永远插到后台之前；后台仍只能用 8 张交互保底之外的余票。\n- 0.4.37 已有：UUID 路由/双链双兼容、请求合并、批量导入延后重建树。",
-  "pub_date": "2026-12-22T02:23:24Z",
+  "version": "0.4.39",
+  "notes": "桌面端双链显示优化\n\n- 桌面编辑器里的 `[[标题]]` 默认隐藏方括号，只显示蓝色下划线标题文字；光标点进该链接时方括号自动恢复，方便修改目标名。\n- 句内链接与独占一段完全同款，不再有页面块/底色框；移动端保持原样。",
+  "pub_date": "2026-12-22T03:02:31Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGcrQXJDV3NyRFdiSjAwc1hUd1BWSUozZVZ4eVlqOXJiUmdQQUthVGZ3MUdzNjhRSVdITU1hR2VseHhHYW16Sk1HVVpBVndIR2kwR3ZUYkVkc3N0ZGdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA2MjAzCWZpbGU6RG9Ob3RlXzAuNC4zOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM4ClJFN21GeE1jWHdsV0NscDd2elVHSENITndsS2tjUnM4TGVjendvNnFqK1docGhRazlSZE52dGVsUmFkQXFRN0tEM1ZWdXhPOXJWRzZodjNnMVE5cUFBPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.38-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHJsUTJvdUdvSUtORy91TEtRa2tOWTgzclZqN0ZmNDN2bnF3aFc4dk9NZkE1dU1IRkh3amZBYTJOYUQ4bTV2aGIrMW5vdjhCbFhhSFZYTjIxanFrVXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA4NTUxCWZpbGU6RG9Ob3RlXzAuNC4zOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM5CjRoTmxuNHRqa05zVkhreXJaZk42Q3p2U01yL2tnNHFHRTNjbkFXK0MrbXlmcXJiVkRTbFpCMUJiQlNxMFZJNnpKcElDYXVjMVI4b25SL0RqaDlqWkNnPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.39-win-x64.exe"
     }
   }
 }

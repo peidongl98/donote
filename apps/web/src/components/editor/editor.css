@@ -427,6 +427,12 @@ html[data-touch='1'] .donote-surface .ProseMirror td {
   cursor: pointer;
 }
 
+/* 桌面端默认隐藏方括号；用 font-size:0 保留可编辑字符，光标进入链接时该类消失恢复显示 */
+.donote-surface .ProseMirror .donote-wikilink-bracket {
+  font-size: 0;
+  letter-spacing: 0;
+}
+
 .donote-surface .ProseMirror .donote-wikilink:hover {
   text-decoration-color: var(--accent);
 }

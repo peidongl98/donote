@@ -35,6 +35,8 @@ import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
 import type { Node as ProseNode } from '@milkdown/kit/prose/model';
 
 export interface WikilinkHandlers {
+  /** 桌面端：未选中/光标不在链接内时隐藏方括号，只显示干净的蓝色标题文字 */
+  compact?: () => boolean;
   /**
    * 名字 → 笔记 id；返回 null 表示目标还不存在（渲染成红色，点一下可以创建）。
    *
@@ -124,8 +126,17 @@ export function wikilinks(handlers: WikilinkHandlers) {
               const cls = handlers.resolve(span.name)
                 ? 'donote-wikilink'
                 : 'donote-wikilink is-missing';
-              // 独占一段与句内统一：同一款无框链接，编辑态保留原方括号便于直接改
-              decos.push(Decoration.inline(span.from, span.to, { class: cls }));
+              const active =
+                state.selection.from <= span.to && state.selection.to >= span.from;
+              if (handlers.compact?.() && !active) {
+                // 桌面端平时隐藏方括号（字符仍在文档里）；光标进入链接时恢复显示便于编辑
+                decos.push(Decoration.inline(span.from, span.nameFrom, { class: 'donote-wikilink-bracket' }));
+                decos.push(Decoration.inline(span.nameFrom, span.nameTo, { class: cls }));
+                decos.push(Decoration.inline(span.nameTo, span.to, { class: 'donote-wikilink-bracket' }));
+              } else {
+                // 独占一段与句内统一：同一款无框链接，编辑态保留原方括号便于直接改
+                decos.push(Decoration.inline(span.from, span.to, { class: cls }));
+              }
             }
 
             // DecorationSet.create 要求按位置有序
