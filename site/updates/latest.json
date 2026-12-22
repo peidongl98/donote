@@ -1,11 +1,11 @@
 {
-  "version": "0.4.39",
-  "notes": "桌面端双链显示优化\n\n- 桌面编辑器里的 `[[标题]]` 默认隐藏方括号，只显示蓝色下划线标题文字；光标点进该链接时方括号自动恢复，方便修改目标名。\n- 句内链接与独占一段完全同款，不再有页面块/底色框；移动端保持原样。",
-  "pub_date": "2026-12-22T03:02:31Z",
+  "version": "0.4.40",
+  "notes": "表格渲染修复\n\n- 桌面编辑器：表格从 display:block + fixed 列宽改为真表格布局（display:table + width:100% + table-layout:auto），修正三列表格只占正文一半、右侧大片留白的根因；单元格允许自动换行。\n- 移动端编辑：表格同样占满正文宽度，不再按固定列宽留白/挤压；移动阅读保持按内容定宽、超出可横滑。\n- 实测：桌面 1280 宽表格 890/890 占满；移动编辑 358/358 占满；移动阅读三列 67/215/74 内容列自适应。",
+  "pub_date": "2026-12-22T08:08:48Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHJsUTJvdUdvSUtORy91TEtRa2tOWTgzclZqN0ZmNDN2bnF3aFc4dk9NZkE1dU1IRkh3amZBYTJOYUQ4bTV2aGIrMW5vdjhCbFhhSFZYTjIxanFrVXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA4NTUxCWZpbGU6RG9Ob3RlXzAuNC4zOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM5CjRoTmxuNHRqa05zVkhreXJaZk42Q3p2U01yL2tnNHFHRTNjbkFXK0MrbXlmcXJiVkRTbFpCMUJiQlNxMFZJNnpKcElDYXVjMVI4b25SL0RqaDlqWkNnPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.39-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHB1NG9qS2lJcE9WZ0lRQStjUVpxc0NkRlM2dG45VGdpU0M1VnNyOTRPbHZKbjZDdmFjZXVwM0F5a3RhZENkcGVkcGwrNUFVT2gzcm9HNXZ2TGVPa3djPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTI2OTI4CWZpbGU6RG9Ob3RlXzAuNC40MF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjQwCjJ4RXdZMnRsWllNeDR5OEx3UUFSelozZFpwY1cxaGRQTUNHTEFqbVVjWGZ6d2NtckJhdXlSRVpXUHNyQmZJeEFlN0xUVnIwRytQL2RQbUxzZWlxSENnPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.40-win-x64.exe"
     }
   }
 }

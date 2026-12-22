@@ -173,21 +173,21 @@
  * 边框又拖不动」的原因。
  */
 .donote-surface .ProseMirror table {
-  display: block;
+  /*
+   * 桌面端必须保持真表格布局（display: table + width: 100% + auto 列宽）：
+   * 之前用 display:block + table-layout:fixed 时，Milkdown 的 colgroup 把每列钉成固定窄宽，
+   * 三列表格只占正文一半、右边大片留白（桌面截图问题根因）。
+   */
+  display: table;
   box-sizing: border-box;
   border-collapse: separate;
   border-spacing: 0;
   margin: 0.9em 0;
   width: 100%;
   max-width: 100%;
-  table-layout: fixed;
+  table-layout: auto;
   border: 1px solid var(--tbl-line);
   border-radius: var(--r-sm);
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--tbl-line) transparent;
 }
 
 .donote-surface .ProseMirror table::-webkit-scrollbar {
@@ -209,8 +209,10 @@
  * 宽度必须留在 100%：写成 max-content 时 table 元素自己就宽到内容宽，反而没得滚。
  */
 html[data-touch='1'] .donote-surface .ProseMirror table {
+  display: table;
   table-layout: auto;
   width: 100%;
+  max-width: 100%;
 }
 
 html[data-touch='1'] .donote-surface .ProseMirror th,
@@ -240,6 +242,7 @@ html[data-touch='1'] .donote-surface .ProseMirror td {
   padding: 6px 10px;
   vertical-align: top;
   position: relative;
+  word-break: break-word;
 }
 
 .donote-surface .ProseMirror th:last-child,
