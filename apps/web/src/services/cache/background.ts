@@ -11,6 +11,7 @@
  */
 import { StorageError } from '@/services/storage';
 import { inBackoff } from '@/storage/backoff';
+import { canUseBackgroundToken } from '@/storage/gate';
 import type { CachedStorage } from './cached-adapter';
 
 /** 多久没操作算空闲 */
@@ -147,6 +148,8 @@ export class BackgroundWork {
   /* ------------------------------ 预拉取 ------------------------------ */
 
   private async prefetchRound(): Promise<boolean> {
+    // 后台预拉取只用交互保底之外的余票，不跟用户点开的笔记抢额度
+    if (!canUseBackgroundToken()) return false;
     const all = await this.deps.listNotes();
     const todo = all.filter((path) => !this.cache.hasCopy(path)).slice(0, BATCH);
     if (!todo.length) return false;

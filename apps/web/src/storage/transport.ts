@@ -88,15 +88,10 @@ function retryAfterOf(res: Response): number {
  * 不在每个调用点各加一个 sleep：那样「建树 / 回收站 / 后台校验 / 预拉取 / dirty 回推」
  * 五个源还是会各自为政（见 docs/sync-concurrency-plan.md §4）。
  */
-export async function davFetch(url: string, init: RequestInit): Promise<Response> {
-  /*
-   * 正在退避就别发了 —— 这是「怎么点都没反应」的主因。
-   *
-   * 撞一次 503 就开始退避 30 分钟起步、每再撞一次翻倍。而用户主动的读 / 删
-   * 原来照样发请求：必然又撞 503，于是档位一路翻到 6 小时，看起来就是「永久坏了」。
-   * 直接抛出带剩余时间的错误，界面就能说清「是限流，几分钟后自己好」，
-   * 而不是含糊的「删除失败」。
-   */
+/** 同一 URL + 方法的只读请求合并：同一时刻只发一次，其它调用方拿 clone（省额度、少排队） */
+const inflightReads = new Map<string, Promise<Response>>();
+
+async function sendOnce(url: string, init: RequestInit): Promise<Response> {
   if (inBackoff()) {
     const minutes = Math.max(1, Math.ceil((backoffUntil() - Date.now()) / 60_000));
     throw new StorageError(
@@ -109,4 +104,25 @@ export async function davFetch(url: string, init: RequestInit): Promise<Response
   if (res.status === 503 || res.status === 429) hitRateLimit(retryAfterOf(res));
   else clearBackoff();
   return res;
+}
+
+export async function davFetch(url: string, init: RequestInit): Promise<Response> {
+  const method = (init.method || 'GET').toUpperCase();
+  const coalescable =
+    (method === 'GET' || method === 'PROPFIND' || method === 'HEAD') &&
+    (init.body === undefined || typeof init.body === 'string');
+  if (!coalescable) return sendOnce(url, init);
+  const key = `${method} ${url} ${typeof init.body === 'string' ? init.body : ''}`;
+  let pending = inflightReads.get(key);
+  if (!pending) {
+    pending = sendOnce(url, init);
+    inflightReads.set(key, pending);
+    const clear = (): void => {
+      if (inflightReads.get(key) === pending) inflightReads.delete(key);
+    };
+    pending.then(clear, clear);
+  }
+  const res = await pending;
+  // 每个等待者拿独立 clone，自己消费正文；原始响应没人读也不影响
+  return typeof res.clone === 'function' ? res.clone() : res;
 }

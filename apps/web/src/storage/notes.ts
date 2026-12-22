@@ -39,6 +39,7 @@ import {
 import { excerptOf, newNoteId, parseNote, serializeNote, type NoteMeta } from './frontmatter';
 import { isRemoving } from './pending-removal';
 import { sanitizeTitle as sanitize } from '@/utils/note-title';
+import { relOfNoteId } from '@/utils/note-id';
 
 /** 视图层一直用的是这个名字，这里保持导出，避免无谓的改动面 */
 export { StorageError as DavError };
@@ -55,6 +56,7 @@ export interface SyncStatus {
 }
 
 interface CacheExtras {
+  noteUuidMap?: () => Record<string, string>;
   conflictSnapshots?: (noteRel?: string) => Promise<StoredConflictSnapshot[]>;
   conflictSnapshot?: (id: string) => Promise<StoredConflictSnapshot | null>;
   removeConflictSnapshot?: (id: string) => Promise<boolean>;
@@ -75,7 +77,7 @@ function snapshotToDTO(snap: StoredConflictSnapshot): ConflictSnapshotDTO {
   const parsed = parseNote(snap.raw, baseName(snap.rel), snap.created_at);
   return {
     id: snap.id,
-    note_id: encodeId(snap.rel),
+    note_id: publicId(snap.rel),
     note_title: titleOf(snap.rel),
     created_at: snap.created_at,
     title: parsed.title,
@@ -94,11 +96,24 @@ export function encodeId(rel: string): string {
 }
 
 export function decodeId(id: string): string {
+  // 路由/双链可能是稳定 UUID（缓存索引里有记录）—— 先查映射，再按旧的路径 base64url 兜底
+  const hit = relOfNoteId(id);
+  if (hit !== null) return hit;
   const b64 = id.replace(/-/g, '+').replace(/_/g, '/');
   const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
   const bin = atob(b64 + pad);
   const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
   return new TextDecoder().decode(bytes);
+}
+
+/** 当前缓存已知的 rel → UUID 映射（meta.json 持久化，读到/写到正文时补齐） */
+function knownUuids(): Record<string, string> {
+  return (cacheExtras() as CacheExtras | null)?.noteUuidMap?.() ?? {};
+}
+
+/** 对外标识：已知 UUID 用稳定 UUID，未知（还没读过正文的旧笔记/文件夹）退回路径 base64url */
+function publicId(rel: string, uuids = knownUuids()): string {
+  return uuids[rel] ?? encodeId(rel);
 }
 
 function parentOf(rel: string): string {
@@ -324,7 +339,7 @@ function parentNoteIdOf(data: Tree, rel: string): string | null {
   const parentDir = pageDir !== null ? parentOf(pageDir) : parentOf(rel);
   if (!parentDir) return null;
   const owner = data.pages.get(parentDir);
-  return owner ? encodeId(owner.path) : null;
+  return owner ? publicId(owner.path) : null;
 }
 
 /** 一次页面加载会同时要列表和文件夹，这里合并成一次遍历 */
@@ -626,7 +641,7 @@ function folderLabel(dir: string): string {
 function summaryOf(entry: DirEntry, data: Tree): NoteSummaryDTO {
   const folder = parentOf(entry.path);
   return {
-    id: encodeId(entry.path),
+    id: publicId(entry.path),
     folder_id: folder ? encodeId(folder) : null,
     title: baseName(entry.path),
     excerpt: cachedExcerpt(entry),
@@ -649,7 +664,7 @@ function summaryOf(entry: DirEntry, data: Tree): NoteSummaryDTO {
 function pageSummaryOf(dirRel: string, entry: DirEntry, data: Tree): NoteSummaryDTO {
   const parent = parentOf(dirRel);
   return {
-    id: encodeId(entry.path),
+    id: publicId(entry.path),
     folder_id: parent ? encodeId(parent) : null,
     title: lastSegment(dirRel),
     excerpt: cachedExcerpt(entry),
@@ -667,7 +682,7 @@ function pageSummaryOf(dirRel: string, entry: DirEntry, data: Tree): NoteSummary
 function noteOf(rel: string, meta: NoteMeta, body: string): NoteDTO {
   const folder = parentOf(rel);
   return {
-    id: encodeId(rel),
+    id: publicId(rel),
     note_id: meta.id,
     folder_id: folder ? encodeId(folder) : null,
     title: meta.title,
@@ -1254,7 +1269,7 @@ function folderDtoOfPath(data: Tree, dirPath: string): FolderDTO {
     created_at: mtime,
     updated_at: mtime,
     note_count: noteCount,
-    page_id: page ? encodeId(page.path) : null,
+    page_id: page ? publicId(page.path) : null,
     parent_note_id: parentNoteIdOf(data, dirPath),
   };
 }
@@ -1355,7 +1370,7 @@ export const notesApi = {
     };
   },
 
-  async create(input: { title?: string; content?: string; folder_id?: string | null }) {
+  async create(input: { title?: string; content?: string; folder_id?: string | null }, options?: { deferTree?: boolean }) {
     const dir = input.folder_id ? decodeId(input.folder_id) : '';
     if (dir) await getStorage().ensureDir(dir);
 
@@ -1368,7 +1383,8 @@ export const notesApi = {
     const body = input.content ?? '';
 
     await getStorage().write(rel, serializeNote(meta, body));
-    invalidateTree();
+    // 批量导入传 deferTree：整批结束再统一失效一次，避免每篇都重建树/索引
+    if (!options?.deferTree) invalidateTree();
     return { note: noteOf(rel, meta, body) };
   },
 
@@ -1441,7 +1457,7 @@ export const notesApi = {
         updated_at: dir.mtime ?? 0,
         note_count: childNoteCountOf(data, dir.path),
         page_id: null,
-        parent_note_id: encodeId(rel),
+        parent_note_id: publicId(rel),
       });
     }
     for (const entry of data.notes) {
@@ -1790,9 +1806,10 @@ export const notesApi = {
     const rows = entryTitles(await tree())
       .filter((row) => !isRemoving(row.rel))
       .sort((a, b) => a.rel.split('/').length - b.rel.split('/').length);
+    const uuids = knownUuids();
     const out: Record<string, string> = {};
     for (const row of rows) {
-      if (!(row.title in out)) out[row.title] = encodeId(row.rel);
+      if (!(row.title in out)) out[row.title] = publicId(row.rel, uuids);
     }
     return out;
   },
@@ -2107,7 +2124,7 @@ export const foldersApi = {
           // 直系 .md 数；页面自己的 index.md 不算（它代表这个目录本身）
           note_count: countByDir.get(dir.path) ?? 0,
           // 目录里有 index.md → 这个目录是一个**页面**，给出那篇笔记的 id
-          page_id: page ? encodeId(page.path) : null,
+          page_id: page ? publicId(page.path) : null,
           parent_note_id: parentNoteIdOf(data, dir.path),
         };
       });
@@ -2185,7 +2202,7 @@ export const foldersApi = {
         created_at: Date.now(),
         updated_at: Date.now(),
         note_count: 0,
-        page_id: isPage ? encodeId(`${target}/index.md`) : null,
+        page_id: isPage ? publicId(`${target}/index.md`) : null,
       } satisfies FolderDTO,
     };
   },
@@ -2229,7 +2246,7 @@ export const foldersApi = {
         created_at: Date.now(),
         updated_at: Date.now(),
         note_count: 0,
-        page_id: (await hasIndexFile(target)) ? encodeId(`${target}/index.md`) : null,
+        page_id: (await hasIndexFile(target)) ? publicId(`${target}/index.md`) : null,
       } satisfies FolderDTO,
     };
   },

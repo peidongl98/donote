@@ -12,7 +12,7 @@
  * 「重名加后缀」不在这里做：`notesApi.create` / `foldersApi.create` 本来就查重
  * （`uniqueRel`），这里再补一套只会出现两个口径。
  */
-import { foldersApi, notesApi } from '@/storage/notes';
+import { foldersApi, invalidateTree, notesApi } from '@/storage/notes';
 import { sanitizeTitle } from '@/utils/note-title';
 
 export interface ImportItem {
@@ -195,7 +195,7 @@ export async function importItems(
     }
     // 没有目录层时落到 baseFolderId（侧栏「在此导入」指定的那一层），不是根目录
     const folder = parts.length ? await ensureFolder(parts.join('/')) : baseFolderId;
-    const res = await notesApi.create({ title: wanted, content: body, folder_id: folder });
+    const res = await notesApi.create({ title: wanted, content: body, folder_id: folder }, { deferTree: true });
     if (res.note.title !== wanted) renamed.push({ from: wanted, to: res.note.title });
     existingTitles.add(res.note.title);
     notes += 1;
@@ -203,5 +203,6 @@ export async function importItems(
     onProgress?.(done, pending.length);
   }
 
+  if (notes > 0) invalidateTree();
   return { notes, folders, skipped, duplicateTitles, renamed };
 }

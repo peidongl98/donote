@@ -1256,11 +1256,11 @@ function check(name, ok, detail = '') {
       };
     });
     check(
-      '冲突采用对方（对方标题不同→改名换 id）：用 resolveConflict 返回的新 id 替换路由，标题/正文为新版、提示条消失、旧文件不再存在',
+      '冲突采用对方（对方标题不同→改名但稳定 UUID 不变）：路由仍是同一 UUID，标题/正文为新版、提示条消失、旧文件不再存在',
       renameSnaps >= 1 &&
         !!renamed.newId &&
-        renamed.newId !== renameConflictId &&
-        renamed.path === '/m/note/' + renamed.newId &&
+        renamed.newId === renameConflictId &&
+        renamed.path === '/m/note/' + renameConflictId &&
         renamed.title === '改名冲突E2E新' &&
         renamed.body.includes('对方改名行二') &&
         renamed.bar === 0 &&

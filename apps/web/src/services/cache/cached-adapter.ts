@@ -20,6 +20,7 @@
  *   - 不做写队列。「先写本地再后台推」是另一个量级的改动，本批次不碰。
  */
 import { canUseBackgroundToken } from '@/storage/gate';
+import { registerNoteIds } from '@/utils/note-id';
 import type {
   BatchOperation,
   BatchResult,
@@ -191,6 +192,7 @@ export class CachedStorage implements StorageAdapter {
   ) {
     this.meta = emptyMeta(root);
     this.ready = this.hydrate().then(() => {
+      this.refreshNoteIdMap();
       this.watchNetwork();
       this.watchLifecycle();
       if (this.outbox.length) this.wake?.();
@@ -384,6 +386,7 @@ export class CachedStorage implements StorageAdapter {
   }
 
   private async persist(): Promise<void> {
+    this.refreshNoteIdMap();
     await saveMeta(this.store, this.meta);
     await saveFolders(this.store, [...this.folders], [...this.listed], this.checkedAt);
   }
@@ -420,7 +423,10 @@ export class CachedStorage implements StorageAdapter {
       const row = this.row(rel);
       const first = !row.cached;
       const uuid = CachedStorage.noteIdOf(text);
-      if (uuid) row.noteId = uuid;
+      if (uuid) {
+        row.noteId = uuid;
+        this.refreshNoteIdMap();
+      }
       row.cached = true;
       this.scheduleSave();
       // 只在「从没缓存变成有缓存」时通知，列表里那篇要从浅灰变回正常色
@@ -675,6 +681,15 @@ export class CachedStorage implements StorageAdapter {
     });
   }
 
+  /** 路径 → 稳定 UUID（已经读到/写过正文并拿到 frontmatter id 的笔记） */
+  noteUuidMap(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [rel, row] of Object.entries(this.meta.notes)) {
+      if (row.noteId) out[rel] = row.noteId;
+    }
+    return out;
+  }
+
   /** 已缓存正文的笔记数 */
   cachedCount(): number {
     return Object.values(this.meta.notes).filter((row) => row.cached).length;
@@ -696,7 +711,17 @@ export class CachedStorage implements StorageAdapter {
   }
 
   private notify(): void {
+    this.refreshNoteIdMap();
     for (const fn of this.listeners) fn();
+  }
+
+  /** 把 meta 里的稳定 UUID → 路径映射同步给全局反查表（路由/双链的 UUID 解析靠它） */
+  private refreshNoteIdMap(): void {
+    const map: Record<string, string> = {};
+    for (const [rel, row] of Object.entries(this.meta.notes)) {
+      if (row.noteId) map[row.noteId] = rel;
+    }
+    registerNoteIds(map);
   }
 
   /**

@@ -1,11 +1,11 @@
 {
-  "version": "0.4.36",
-  "notes": "加载与同步额度保护 + 索引记录稳定 UUID\n\n- 本地缓存 meta 的笔记索引新增 noteId（frontmatter 的稳定 UUID）：读到/写入正文即记下并持久化，为后续按 UUID 做增量索引与改名稳定定位打底；旧索引无该项时继续用路径 id 兜底。\n- 坚果云额度保护：后台目录校验不得动用留给交互的 8 张突发票；被动目录校验 TTL 60 秒→3 分钟，避免全库树每 60 秒重复 PROPFIND 占满请求队列。手动「立即重试/网络恢复」仍立即重新对账。\n- 列表/标题索引继续本地缓存优先；索引变化才会刷新。",
-  "pub_date": "2026-12-22T00:13:01Z",
+  "version": "0.4.37",
+  "notes": "路由/双链稳定 UUID + 请求合并与批量导入提速\n\n- 稳定 UUID：缓存 meta 记录 noteId 并同步全局映射；路由/双链/列表/父笔记/页面/冲突快照优先使用 frontmatter 稳定 UUID，decodeId 同时兼容 UUID 与旧路径 id；改名/移动后 UUID 不变，旧链接/旧路由不再跳空或误建。\n- 标题索引优先返回稳定 UUID；meta.json 持久化 title/noteId，读写即增量补齐。\n- 数据请求合并：同一 GET/PROPFIND/HEAD 并发只发一次，多个调用方共享 clone，省坚果云额度与排队时间。\n- 后台预拉取同样只花交互保底（8 张）之外的余票；批量导入延后到整批结束只重建一次目录树。",
+  "pub_date": "2026-12-22T00:56:35Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGplMTFTRHVyenJHMS84ZGlXYkd2eEp3RFQrOWlPQzd6bDRXT2lkNERPWDYzeUM0VDR4T2tMeHZtTlc5blVnNFhRYlhFY1J1VWQ0ek5UOGJCaFlLL3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODk4MzgxCWZpbGU6RG9Ob3RlXzAuNC4zNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM2CjI4dDhZRVpZUTVCeE1qdU9tR2dzUWtFSmRrOEZsYk1YTitQcGRtSEU0OC8vUU8vdkhnYTdpeDJzK2RNUEo4TXRnQllRckliQzRMWVhuSG1ZK2l2bEN3PT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.36-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHU2UTUrQnRmVldxTVBreFdXdERxRGVqTVZxc09uak1jMHF3QWgzVktoZjNraXlXdzhoV0JXbjJEK2UvcG5HOFFPZnpsT1g0R2JVTFV5RzlCS3I0THdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTAwOTk1CWZpbGU6RG9Ob3RlXzAuNC4zN194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM3CnRsTGwwamtHVXFnM0RMUVd5Wloza0c0cmVXcDRwcnBtQThTNGFrNU5DZERBM2ppK1dZT2N4QjhMU2JHdjk3VEczZUxtdkk5cmhYZDFRZVJNYzdhWUFRPT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.37-win-x64.exe"
     }
   }
 }
