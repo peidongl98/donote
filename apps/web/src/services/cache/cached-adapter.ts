@@ -19,6 +19,7 @@
  *   - 不承诺完全离线。只有「本机读过的」才在缓存里。
  *   - 不做写队列。「先写本地再后台推」是另一个量级的改动，本批次不碰。
  */
+import { canUseBackgroundToken } from '@/storage/gate';
 import type {
   BatchOperation,
   BatchResult,
@@ -115,7 +116,10 @@ function isNotFound(error: unknown): boolean {
 }
 
 /** 同一目录多久不重复校验。太短会把限流额度烧在反复切页上；跨进程保留，重开应用也算数 */
-const LIST_TTL_MS = 60_000;
+/* 被动列目录的校验 TTL：60 秒改成 3 分钟 —— 一次全库树遍历就有几十个目录，
+   每 60 秒把每个目录都再 PROPFIND 一遍会把 600/30min 的额度吃光，用户点开未缓存笔记只能排长队。
+   手动「立即重试 / 网络恢复」仍会 invalidateChecks() 立刻重新对账。 */
+const LIST_TTL_MS = 180_000;
 /** 后台校验的并行度。出网已被全局闸门压成串行，这里的 2 只是不让队列一条条空等 */
 const CHECK_CONCURRENCY = 2;
 /** 两次后台校验之间的最小间隔 */
@@ -399,6 +403,15 @@ export class CachedStorage implements StorageAdapter {
     }
   }
 
+  /** 从正文 frontmatter 取稳定 UUID（不引解析器，只认 id: 一行；取不到返回空串） */
+  private static noteIdOf(text: string): string {
+    if (!text.startsWith('---')) return '';
+    const end = text.indexOf('\n---', 3);
+    const head = end < 0 ? text.slice(0, 2000) : text.slice(0, end);
+    const m = /(?:^|\n)id:[ \t]*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s\n]+))/.exec(head);
+    return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+  }
+
   private async writeCache(rel: string, text: string): Promise<boolean> {
     // 已删 / 已搬走的旧路径不许被延迟到达的读取重新写回索引
     if (!this.meta.notes[rel] && this.isTombstoned(rel)) return false;
@@ -406,6 +419,8 @@ export class CachedStorage implements StorageAdapter {
       await this.store.write(noteFile(rel), text);
       const row = this.row(rel);
       const first = !row.cached;
+      const uuid = CachedStorage.noteIdOf(text);
+      if (uuid) row.noteId = uuid;
       row.cached = true;
       this.scheduleSave();
       // 只在「从没缓存变成有缓存」时通知，列表里那篇要从浅灰变回正常色
@@ -1093,6 +1108,8 @@ export class CachedStorage implements StorageAdapter {
     if (this.queued.has(path)) return;
     // 正在退避（撞过 503 / 429）就一个都别发 —— 退避档位是所有请求源共用的
     if (inBackoff()) return;
+    // 后台目录校验只用保底之外的票，交互请求始终有余额可用
+    if (!canUseBackgroundToken()) return;
     const last = this.checkedAt.get(path) ?? 0;
     if (Date.now() - last < LIST_TTL_MS) return;
     this.queued.add(path);
@@ -1102,6 +1119,12 @@ export class CachedStorage implements StorageAdapter {
 
   private async drain(): Promise<void> {
     while (this.checking < CHECK_CONCURRENCY && this.queue.length) {
+      if (!canUseBackgroundToken()) {
+        // 票不够就整批放回，不占着队列；下次列目录/交互后再排队
+        for (const p of this.queue) this.queued.delete(p);
+        this.queue = [];
+        break;
+      }
       const path = this.queue.shift() as string;
       this.checking++;
       try {

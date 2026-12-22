@@ -1,11 +1,11 @@
 {
-  "version": "0.4.35",
-  "notes": "修复双链索引未就绪样式 + 导入同名透明处理\n\n- 修复 0.4.34 的样式选择器笔误（索引未就绪时双链「检查中」中性色样式生效）。\n- 双链：点之前先同步最新标题索引，找到直接跳转；取不到索引明确提示不新建；确认不存在时桌面/移动端都先弹确认，确认后才在当前笔记目录创建。\n- 导入：开始前同步索引，已有同名（含同批重复标题）跳过并报告；完成提示列出跳过数量与标题样例。",
-  "pub_date": "2026-12-21T16:43:29Z",
+  "version": "0.4.36",
+  "notes": "加载与同步额度保护 + 索引记录稳定 UUID\n\n- 本地缓存 meta 的笔记索引新增 noteId（frontmatter 的稳定 UUID）：读到/写入正文即记下并持久化，为后续按 UUID 做增量索引与改名稳定定位打底；旧索引无该项时继续用路径 id 兜底。\n- 坚果云额度保护：后台目录校验不得动用留给交互的 8 张突发票；被动目录校验 TTL 60 秒→3 分钟，避免全库树每 60 秒重复 PROPFIND 占满请求队列。手动「立即重试/网络恢复」仍立即重新对账。\n- 列表/标题索引继续本地缓存优先；索引变化才会刷新。",
+  "pub_date": "2026-12-22T00:13:01Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NHZuK2xUYkp4Smx2VkxkT2l1cExxM0ZiRzA0SWRQRUZIWkRhclJWOU1PYmd6aWVCZ1VMRE9MWkF5dmRjaERZOE84TXpXcHhVMHRaR2dKeU9hbFQxamd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODcxNDA5CWZpbGU6RG9Ob3RlXzAuNC4zNV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM1ClRRY0pJc21Pb1AvY1lEZWp0bFdiYnlFNE9Od0JFeHFONFVVOS85NmV3dGJmUEpQTkxqVTRMVFREL1VvWjhJZjh5b3ZUeWVEbHFOckloNjdKV1RhZ0JnPT0K",
-      "url": "https://donote.pages.dev/downloads/DoNote-0.4.35-win-x64.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSWTRLN1pZbGY4NGplMTFTRHVyenJHMS84ZGlXYkd2eEp3RFQrOWlPQzd6bDRXT2lkNERPWDYzeUM0VDR4T2tMeHZtTlc5blVnNFhRYlhFY1J1VWQ0ek5UOGJCaFlLL3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODk4MzgxCWZpbGU6RG9Ob3RlXzAuNC4zNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjM2CjI4dDhZRVpZUTVCeE1qdU9tR2dzUWtFSmRrOEZsYk1YTitQcGRtSEU0OC8vUU8vdkhnYTdpeDJzK2RNUEo4TXRnQllRckliQzRMWVhuSG1ZK2l2bEN3PT0K",
+      "url": "https://donote.pages.dev/downloads/DoNote-0.4.36-win-x64.exe"
     }
   }
 }

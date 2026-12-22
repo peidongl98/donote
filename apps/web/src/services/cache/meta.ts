@@ -54,6 +54,11 @@ export interface AttachmentRow {
 
 export interface NoteRow {
   title: string;
+  /**
+   * frontmatter 里的稳定 id（UUIDv7）：首次读到/写入正文时记下，之后改名、搬家、进回收站恢复都不变。
+   * 旧索引没有这一项；没有 uuid 时界面/缓存仍以路径 id 兜底。
+   */
+  noteId?: string;
   /** 所在文件夹的相对路径，根目录为空串 */
   folder: string;
   mtime: number;

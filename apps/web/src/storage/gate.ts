@@ -25,6 +25,9 @@ export const BURST_TOKENS = 30;
 export const BUDGET_WINDOW_MS = 30 * 60_000;
 export const BUDGET_LIMIT = 600;
 
+/** 留给用户交互请求的保底票数：后台目录校验/预拉取不得动这部分 */
+export const RESERVE_TOKENS = 8;
+
 /** 桶里的票数；空闲时补满 */
 let tokens = BURST_TOKENS;
 let lastRefill = 0;
@@ -83,6 +86,17 @@ export function throughGate<T>(gapMs: number, task: () => Promise<T>): Promise<T
     () => undefined,
   );
   return run;
+}
+
+/**
+ * 后台任务（目录校验 / 预拉取 / 补推）能否再花一张票：只允许用掉保底之外的余量。
+ * 不修改桶状态，只做只读估算；正在等待补票（lastRefill 在未来）时必然为 false。
+ */
+export function canUseBackgroundToken(): boolean {
+  const now = Date.now();
+  if (now < lastRefill) return false;
+  const available = Math.min(BURST_TOKENS, tokens + (now - lastRefill) / REMOTE_MIN_GAP_MS);
+  return available > RESERVE_TOKENS;
 }
 
 /** 最近 30 分钟用掉的请求数（设置页展示用） */
